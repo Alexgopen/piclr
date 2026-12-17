@@ -138,6 +138,8 @@ pub fn launch(url: String) -> Result<(), tauri::Error> {
             let window = app.get_webview_window("main").ok_or_else(|| {
                 std::io::Error::new(std::io::ErrorKind::NotFound, "missing main window")
             })?;
+            let icon = tauri::image::Image::new(include_bytes!("../icons/icon-64.rgba"), 64, 64);
+            window.set_icon(icon)?;
             window.navigate(url.clone())?;
             window.set_focus()?;
             Ok(())

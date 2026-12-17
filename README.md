@@ -13,13 +13,19 @@ sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev \
   libayatana-appindicator3-dev librsvg2-dev libxdo-dev
 ```
 
-Build the release executable once from the project directory:
+From the project directory, build the release executable for the branch you currently have checked out:
 
 ```bash
-CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$(pwd)=." cargo build --release --offline --locked --features tauri
+make
 ```
 
-Double-click `PICLR.desktop` in this directory to run `target/release/piclr` directly. The launcher uses the desktop entry's `%k` location to find its directory, handles both local file paths and `file:` URIs, and passes no arguments. It requires `/usr/bin/python3` (present on Linux Mint 22.x) and does not invoke Cargo. Keep `PICLR.desktop`, `target/release/piclr`, and this project's bundled files together when copying or moving the directory. No project path is embedded in the launcher.
+To build and immediately open that version, run:
+
+```bash
+make run
+```
+
+After `make` completes, double-click `PICLR.desktop` in this directory to run `target/release/piclr` directly. The launcher uses the desktop entry's `%k` location to find its directory, handles both local file paths and `file:` URIs, and passes no arguments. It requires `/usr/bin/python3` (present on Linux Mint 22.x) and does not invoke Cargo. After switching branches, run `make` before double-clicking the launcher so the executable matches the checked-out source. Keep `PICLR.desktop`, `target/release/piclr`, and this project's bundled files together when copying or moving the directory. No project path is embedded in the launcher.
 
 On Linux, launch installs the bundled icon and a hidden user-level desktop entry under the XDG data directory. The entry is refreshed to point at the current project location, so copied and relocated projects can match their PICLR window to the taskbar icon. Nemo may ask you to mark a copied `.desktop` launcher as trusted before first launch; this is a file-manager trust prompt, not an installation step.
 

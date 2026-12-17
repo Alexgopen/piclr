@@ -14,6 +14,7 @@ include = [
     "icons/icon.icns",
     "icons/icon.ico",
     "icons/icon.png",
+    "icons/icon-64.rgba",
     "tests/**",
     "scripts/**",
     "build.rs",
