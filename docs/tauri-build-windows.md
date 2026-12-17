@@ -1,55 +1,9 @@
-# Tauri Build on Windows
+# Windows build status
 
-This document tracks Windows prerequisites and build steps for PICLR with Tauri v2.
-
-## Status
-
-- Not yet validated end-to-end in this project workspace.
-- Treat this as a baseline checklist until a full local Windows build run is recorded.
-
-## Target Support
-
-- Minimum supported Windows version: **Windows 10**.
-- Windows 11 is expected to work but is not the minimum compatibility baseline.
-
-## Core Toolchain
-
-Install:
-
-- Rust (MSVC toolchain)
-- Microsoft Visual Studio C++ Build Tools (or full Visual Studio with Desktop C++ workload)
-- WebView2 runtime (usually preinstalled on modern Windows; install manually if missing)
-
-Install Tauri CLI:
+The Tauri interface may be built on Windows when the MSVC toolchain, WebView2, and locally available dependencies are installed. Build with:
 
 ```powershell
-cargo install tauri-cli --version '^2'
+cargo build --offline --locked --features tauri
 ```
 
-Verify:
-
-```powershell
-cargo tauri -V
-```
-
-## Build and Bundle
-
-From repo root (PowerShell):
-
-```powershell
-cargo tauri build
-```
-
-Expected output type on Windows typically includes:
-
-- `.msi`
-- NSIS installer (`.exe`) if configured
-
-## Notes
-
-- Ensure Rust is using an MSVC target (not GNU) for standard Tauri Windows builds.
-- If packaging fails, confirm Build Tools install includes:
-  - MSVC compiler toolset
-  - Windows SDK
-  - CMake/Ninja components (recommended for some native crates)
-- If WebView initialization fails at runtime, install or repair Microsoft Edge WebView2 Runtime.
+Safe image loading and relocation are currently unsupported on Windows. The filesystem implementation uses Unix directory-relative APIs, and Apply relies on Linux `renameat2(RENAME_NOREPLACE)`. Windows support has not been validated. Cargo may require registry access during initial dependency acquisition if crates are not cached; PICLR does not fetch frontend assets at build time.

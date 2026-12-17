@@ -1,7 +1,6 @@
 pub mod app;
 pub mod domain;
 pub mod fs;
-pub mod linux_tauri_support;
 #[cfg(feature = "tauri")]
 pub mod tauri_shell;
 pub mod web;

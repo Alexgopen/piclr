@@ -1,102 +1,36 @@
-# Tauri Build on Linux
+# Linux desktop build
 
-This document captures the Linux prerequisites and build flow used to successfully build and bundle PICLR with Tauri v2.
+PICLR's primary target is Linux Mint 22.x on local filesystems. The desktop build uses Tauri and a loopback-only HTTP server with a per-launch ticket and same-origin session cookie.
 
-## Status
+## Requirements
 
-- Validated in an Ubuntu 24.04 container (Distrobox) on February 16, 2026.
-- Manual desktop validation completed for both X11 and Wayland sessions in this release cycle.
-- Manual desktop workflow validation completed for `Ctrl+O`/titlebar `Open Location`, `F` sidebar toggle, and active-folder context switching.
-- Ongoing release checks are tracked in `docs/tauri-testing-checklist.md`.
-- Verified bundle outputs:
-  - `.deb`
-  - `.rpm`
-  - `.AppImage`
+- Rust 1.92 or newer
+- GTK 3 and WebKitGTK 4.1 development packages
+- `pkg-config`, a C compiler, and the standard Tauri Linux dependencies
 
-## Core Toolchain
-
-Install Rust and Cargo (if not already installed), then install Tauri CLI:
+For Debian-family systems:
 
 ```bash
-cargo install tauri-cli --version '^2'
+sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev \
+  libayatana-appindicator3-dev librsvg2-dev libxdo-dev
 ```
 
-Verify:
+Initial Rust toolchain and Cargo crate acquisition may require network access if not cached. Builds do not fetch frontend assets. Once crates and system dependencies are installed, build the portable release executable with locked offline dependencies:
 
 ```bash
-cargo tauri -V
+CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$(pwd)=." cargo build --release --offline --locked --features tauri
 ```
 
-## System Dependencies (Ubuntu 24.04)
+Launch by double-clicking `PICLR.desktop` in the project directory. It starts `target/release/piclr` directly, with no arguments. **Source** opens a folder picker, **Target** opens a save-location picker for a new folder name, and **Save** reviews and moves staged images. Copy or move the complete project directory to relocate the launcher and executable together.
 
-Install the system dependencies for Tauri desktop and bundling, including the D-Bus development library required by Tauri:
+## Validation
 
 ```bash
-sudo apt-get update
-sudo apt-get install -y \
-  libdbus-1-dev \
-  libglib2.0-dev \
-  libgtk-3-dev \
-  libwebkit2gtk-4.1-dev \
-  libsoup-3.0-dev \
-  libjavascriptcoregtk-4.1-dev \
-  libxdo-dev \
-  libssl-dev \
-  libayatana-appindicator3-dev \
-  librsvg2-dev \
-  pkg-config
+cargo fmt --check
+cargo check --offline --locked --features tauri
+cargo test --offline --locked --features tauri
 ```
 
-Bundler tooling:
+Manual validation should use a disposable source tree with synthetic raster files. Confirm that staging and closing do not change files; Save creates a new target with `left/` and `right/`, including side-specific `liked/` folders when hearted images are saved; an existing target is refused; and a deliberately interrupted batch can be resumed from its journal.
 
-```bash
-sudo apt-get install -y \
-  patchelf \
-  rpm \
-  fakeroot \
-  dpkg-dev \
-  file \
-  desktop-file-utils \
-  appstream
-```
-
-Optional quality-of-life packages:
-
-```bash
-sudo apt-get install -y \
-  libcanberra-gtk3-module \
-  fonts-noto-color-emoji
-```
-
-- `libcanberra-gtk3-module` suppresses common GTK runtime module warnings.
-- `fonts-noto-color-emoji` fixes missing emoji glyphs in UI text.
-
-## Build and Bundle
-
-From repo root:
-
-```bash
-cargo tauri build
-```
-
-Expected bundle outputs:
-
-- `target/release/bundle/deb/piclr_0.1.0_amd64.deb`
-- `target/release/bundle/rpm/piclr-0.1.0-1.x86_64.rpm`
-- `target/release/bundle/appimage/piclr_0.1.0_amd64.AppImage`
-
-## Install and Run (`.deb`)
-
-```bash
-sudo dpkg -i target/release/bundle/deb/piclr_0.1.0_amd64.deb
-piclr /path/to/images
-```
-
-## Window Decorations (Linux)
-
-PICLR is currently configured with `decorations: false`, so it uses an in-app custom titlebar in Tauri mode (drag region plus minimize, maximize/restore, close controls).
-
-## Known Notes
-
-- AppImage build may warn about missing AppStream metadata (`*.appdata.xml`). This is non-blocking for bundle generation.
-- Some environments require running build/bundle commands with elevated permissions if sandbox restrictions block packaging helpers.
+The Linux move implementation uses `renameat2(RENAME_NOREPLACE)` and rejects cross-filesystem moves. macOS and Windows builds may provide the interface, but safe relocation is disabled outside Linux. Runtime behavior on those platforms has not been validated.

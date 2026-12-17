@@ -2,190 +2,79 @@
 
 # PICLR
 
-PICLR (**PIC**ture **L**eft/**R**ight) lets you rapidly sort through large folders of images with simple `left` and `right` actions.
+PICLR is a local image sorting tool. Swipe images left or right to stage a choice, optionally tap the heart to mark a favorite, then press **Save** when you are ready. Sorting never changes files until you confirm Save.
 
-## Install
+## Linux Mint 22.x: run PICLR
 
-### Build from a git clone
-
-Building from source requires Rust 1.92 or newer.
+PICLR targets Linux and requires Rust 1.92 or newer to build. The release binary uses the system GTK 3 and WebKitGTK 4.1 runtime libraries. Install the build libraries and native directory chooser dependencies:
 
 ```bash
-git clone <your-fork-or-this-repo-url> piclr
-cd piclr
-cargo install --path .
+sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev \
+  libayatana-appindicator3-dev librsvg2-dev libxdo-dev
 ```
 
-Run as local web service:
+Build the release executable once from the project directory:
 
 ```bash
-piclr /path/to/images
+CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$(pwd)=." cargo build --release --offline --locked --features tauri
 ```
 
-This will log the URL for the local web service.
+Double-click `PICLR.desktop` in this directory to run `target/release/piclr` directly. The launcher uses the desktop entry's `%k` location to find its directory, handles both local file paths and `file:` URIs, and passes no arguments. It requires `/usr/bin/python3` (present on Linux Mint 22.x) and does not invoke Cargo. Keep `PICLR.desktop`, `target/release/piclr`, and this project's bundled files together when copying or moving the directory. No project path is embedded in the launcher.
 
-Run in the Tauri desktop shell:
+The desktop file omits `Icon` because the desktop-entry format accepts an absolute icon path or an installed theme icon name, not a portable project-relative icon path. PICLR's native assets remain in the project and are included at build time; Nemo may display its generic launcher icon. Nemo can also ask you to mark a copied `.desktop` launcher as trusted before first launch. This is a file-manager trust prompt, not an installation step.
+
+The main screen has three controls: **Source** opens the image-folder picker, **Target** opens a save-location picker where you choose the parent and new folder name, and **Save** reviews and saves your staged choices. The target can be inside the source; PICLR creates it only when you confirm Save.
+
+Rust and the Tauri development libraries are needed for the build. Crates must already be cached locally for the offline build. PICLR's build scripts do not download assets, and normal application operation does not contact the internet. The compiled Linux executable is dynamically linked to GTK/WebKit and standard Linux libraries, so another machine needs compatible runtime libraries installed; the app's page and icon assets are embedded in the executable.
+
+The Tauri shell permits navigation only to its bundled local page and the exact loopback host and port for the current launch. Its remote capability grants only the native source directory picker command.
+
+## Sorting
+
+- Swipe left to stage Left; swipe right to stage Right. The image animates out and the next image is shown.
+- Tap the heart at the lower right before swiping to place the image under `left/liked/` or `right/liked/`.
+- `↑`: previous image
+- `↓`: next image
+- `Ctrl+Z`: undo a staged classification
+- `Ctrl+Shift+Z`: redo a staged classification
+- Double-click the image to inspect it at full size.
+
+Save shows a summary and lets you review the staged image list before confirmation. A batch moves in the background; you can keep sorting while it finishes, then press Save again for another batch in the same target. Closing the app before Save leaves source files unchanged.
+
+## Filesystem safety
+
+- The source is scanned recursively. Staged destinations preserve relative subdirectories under `left/` and `right/`. Liked images go under the chosen side's `liked/` subdirectory, preserving their source-relative paths below it.
+- The target must be new for the first batch, and its parent directory must already exist without symlink path components. The target may be inside the source tree, but it cannot be the source or contain the source. PICLR atomically creates the target and both new bucket directories during Save. Existing targets are refused for a new session. Further batches can use only the destination directories recorded as created by that same session.
+- Saving on Linux uses directory-relative operations and `renameat2(RENAME_NOREPLACE)`. Existing files are never overwritten. Preflight compares filesystem device and mount IDs, rejects aliases and unsafe ancestry, and refuses cross-mount moves. When a target inside the source has been created and journaled, PICLR excludes that verified target from later scans.
+- The application records device/inode/size/mtime and a SHA-256 content hash for reviewed images. It rechecks those before saving.
+- Linux image reads use `O_NOATIME`; if the current user cannot open a file with that flag, PICLR refuses to classify it instead of falling back to a read that may update access time. The same-filesystem rename preserves the inode and contents; the filesystem may update its system-managed change time when its location changes.
+- A durable journal is written under `$XDG_STATE_HOME/piclr/journals/`, or `$HOME/.local/state/piclr/journals/`. Each batch records its source, target, planned moves, and progress. If saving stops partway through file moves, PICLR preserves completed destinations and remaining sources, reports the actual state, and offers an explicit recovery action. It does not automatically roll files back. A crash while the first target or bucket directories are being established can leave an empty or partial target before its identity is journaled; no image move begins until those identities are recorded, but that setup-only target may require manual review and a different target path.
+- The journal handles ordinary process interruption and the rename/checkpoint gap. It does not protect against arbitrary hardware failure, filesystem corruption, or an external process modifying the source or target during a save.
+- Undo and redo work only on staged classifications. There is no delete, trash, keep, rename, metadata edit, or undo after saving.
+
+## Supported images and limits
+
+PICLR serves indexed JPEG, PNG, GIF, WebP, and BMP files only. SVG, HTML, and other active-content formats are excluded. Images larger than 32 MiB are not loaded. Browser decoding uses two background workers, prioritizes the current image, preloads eight upcoming images by default, keeps up to two previous images, and maintains an estimated 256 MiB cache budget. Double-click an image to inspect the original at its decoded pixel dimensions in a scrollable view.
+
+The decoded-memory estimate is checked after the browser decoder reports dimensions. The browser may allocate memory while decoding before that check. A dedicated bounded raster decoder is not currently bundled, so unusually crafted images remain a resource-exhaustion limitation.
+
+The optional Tauri dependency graph includes `reqwest` transitively. PICLR does not call it; application networking is limited to its authenticated loopback UI. No network-based dependency vulnerability audit was run.
+
+Saving is enabled only on Linux, where the implementation uses atomic no-overwrite rename. Other platforms may build the interface, but safe relocation is intentionally unavailable there. Filesystem directory handles and a final identity recheck narrow path races; another process with the same user permissions could still race a source filename between that check and the kernel rename. Do not save while another process is modifying the selected source tree.
+
+Linux preflight reads mount IDs from `/proc/self/fdinfo`; if procfs mount IDs are unavailable, Save refuses to proceed.
+
+## Checks
+
+Run the regression suite with locally cached dependencies:
 
 ```bash
-cargo run --features tauri -- /path/to/images
+cargo test --offline --locked
+node --check assets/app.js
 ```
 
-### Install from crates.io
-
-If/when the crate is published:
-
-```bash
-cargo install piclr
-```
-
-Then run:
-
-```bash
-piclr /path/to/images
-```
-
-### Install with Homebrew
-
-If/when a formula is published:
-
-```bash
-brew install piclr
-```
-
-Then run:
-
-```bash
-piclr /path/to/images
-```
-
-### Runtime note: app vs web service
-
-- Running with `--features tauri` launches PICLR as a desktop app.
-- In Tauri mode, open/change root location from the titlebar menu (`Open Location`) or `Ctrl+O`.
-- Running as the web service (`piclr ...` without Tauri) does not support changing folders from inside the UI. Choose the folder when launching the command.
-
-### Platform Build Docs
-
-- Linux: `docs/tauri-build-linux.md`
-- macOS: `docs/tauri-build-macos.md`
-- Windows: `docs/tauri-build-windows.md`
-
-### Linux Tauri Desktop Support
-
-Top-level Linux support targets for desktop mode are:
-
-- Debian-family distributions
-- Fedora-family distributions
-- Arch-family distributions
-
-PICLR desktop mode is expected to run in both X11 and Wayland sessions through Tauri's webview backend.
-
-#### Linux prerequisites
-
-Install desktop runtime dependencies before launching with `--features tauri`:
-
-- Debian-family:
-  ```bash
-  sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0
-  ```
-- Fedora-family:
-  ```bash
-  sudo dnf install webkit2gtk4.1 gtk3
-  ```
-- Arch-family:
-  ```bash
-  sudo pacman -S webkit2gtk gtk3
-  ```
-
-Build and run:
-
-```bash
-cargo run --features tauri -- /path/to/images
-```
-
-With `decorations: false`, PICLR renders an in-app Tauri-only titlebar with drag, minimize, maximize/restore, and close controls.
-
-#### Linux troubleshooting
-
-- If startup reports that no display session is detected, launch from an X11/Wayland desktop session where `DISPLAY` or `WAYLAND_DISPLAY` is set.
-- If startup reports missing WebKitGTK or GTK3 libraries, install the distro-family packages listed above and retry.
-- If `Open Location` (menu or `Ctrl+O`) does not open a folder picker, verify you are running desktop mode (`--features tauri`) and not web-service mode.
-
-#### Linux verification checklist
-
-- Desktop shell starts and loads loopback UI in X11 session.
-- Desktop shell starts and loads loopback UI in Wayland session.
-- Titlebar menu `Open Location` or `Ctrl+O` opens native folder picker and selected folder replaces the active run context.
-
-## How to use PICLR
-
-Start PICLR with an image directory:
-
-```bash
-piclr /path/to/images
-```
-
-If no port is provided, PICLR binds to an available loopback port and logs the URL.
-
-### Core workflow
-
-1. Move through images.
-2. Assign left/right decisions.
-3. Undo if needed.
-4. Apply queued actions when ready.
-
-By default:
-
-- Left action: move image to `trash/`
-- Right action: move image to `keep/`
-
-### Controls
-
-#### Navigation
-
-- `↑` / `K`: previous image
-- `↓` / `J`: next image
-- `Shift+↑` / `Shift+K`: previous undecided
-- `Shift+↓` / `Shift+J`: next undecided
-
-#### Decisions and actions
-
-- `←` / `H`: apply left action
-- `→` / `L`: apply right action
-- `U`: undo last command
-- `Shift+A`: apply queued actions
-
-#### Modals and utility
-
-- `Q`: show queued actions
-- `F`: show/hide files sidebar
-- `?`: show help
-- `Esc`: close top modal
-- `Ctrl+O`: open location (desktop app mode only)
-
-You can also use the footer/header buttons for the same commands.
-
-## DATA Stack Example
-
-I'm using PICLR as a full end-to-end example of the [DATA
-Stack](docs/data-stack.md):
-
-- **Datastar** - Event-driven hypermedia interface with the Rocket bundle embedded for offline use
-- **Askama** - Compile-time HTML templating
-- **Tauri** - Native desktop application wrapper
-- **Axum** - Bridging HTTP interface and state management
-
-## Built with OpenAI Codex and OpenSpec
-
-PICLR was developed with Codex as an exercise to push its limits in an emerging
-technology stack.
-
-It also leverages the
-[OpenSpec](https://github.com/Fission-AI/OpenSpec/) framework for AI-assisted
-development.
+The Rust tests use isolated temporary directories and synthetic files. They cover staging, review during background batches, recursive discovery, symlink and ancestry checks, target isolation and races, content and metadata preservation, hard links, partial failure, non-UTF-8 names, recovery across the move/journal update gap, and HTTP session/Origin checks.
 
 ## License
 
-MIT. See `LICENSE`.
-
-The embedded Datastar Rocket bundle is distributed under the [Star Federation license](assets/vendor/datastar/datastar-rocket.LICENSE.md).
+MIT. See [LICENSE](LICENSE).

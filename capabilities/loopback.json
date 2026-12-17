@@ -1,0 +1,9 @@
+{
+  "identifier": "piclr-local",
+  "description": "Allow the authenticated loopback UI to invoke only the native source and target pickers.",
+  "windows": ["main"],
+  "remote": {
+    "urls": ["http://127.0.0.1:*/**"]
+  },
+  "permissions": ["allow-pick-directory", "allow-pick-target"]
+}
