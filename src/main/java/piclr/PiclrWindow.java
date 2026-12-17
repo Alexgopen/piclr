@@ -56,6 +56,7 @@ final class PiclrWindow extends JFrame {
     private static final int BASE_WIDTH = 1200;
     private static final int BASE_HEIGHT = 820;
 
+    private final Image appIcon;
     private final Canvas canvas = new Canvas();
     private final ImagePreloader preloader = new ImagePreloader((id, error) -> {
         if (current() != null && current().id.equals(id) && error != null) status = error;
@@ -73,7 +74,7 @@ final class PiclrWindow extends JFrame {
     private int cursor;
     private int appliedLeft;
     private int appliedRight;
-    private String status = "Choose a source folder and PICLR will bring photos here.";
+    private String status = "";
     private String applyError;
     private String recoveryId;
     private boolean scanning;
@@ -95,6 +96,7 @@ final class PiclrWindow extends JFrame {
 
     PiclrWindow(Image icon) {
         super("PICLR");
+        appIcon = icon;
         if (icon != null) setIconImages(List.of(icon));
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         setMinimumSize(new Dimension(800, 600));
@@ -728,8 +730,7 @@ final class PiclrWindow extends JFrame {
             g.setStroke(new BasicStroke(1));
             g.draw(new RoundRectangle2D.Double(rect.x + .5, rect.y + .5, rect.width - 1, rect.height - 1, 16, 16));
             rounded(g, rect.x + 12, rect.y + 9, 38, 38, 12, targetControl ? new Color(0xf0f0ff) : new Color(0xfff0ee));
-            if (targetControl) drawCalendar(g, rect.x + 20, rect.y + 18, VIOLET);
-            else drawFolder(g, rect.x + 20, rect.y + 18, CORAL);
+            drawTransferIcon(g, rect.x + 12, rect.y + 9, targetControl, targetControl ? VIOLET : CORAL);
             g.setColor(MUTED);
             g.setFont(new Font("Dialog", Font.BOLD, 10));
             g.drawString(heading.toUpperCase(Locale.ROOT), rect.x + 61, rect.y + 22);
@@ -746,7 +747,7 @@ final class PiclrWindow extends JFrame {
             g.setColor(new Color(0x69636d));
             ImageCatalog.ImageRecord image = current();
             String progress = image == null
-                    ? (source == null ? "Choose a source folder to begin" : images.isEmpty() ? "No photos to review" : "All photos are being saved")
+                    ? (source == null ? "Choose Source to start" : images.isEmpty() ? "No photos to review" : "All photos are being saved")
                     : (cursor + 1) + " of " + images.size();
             g.drawString(progress, 165, 125);
             g.setFont(new Font("Dialog", Font.BOLD, 11));
@@ -800,8 +801,8 @@ final class PiclrWindow extends JFrame {
                 heartButton = null;
             } else if (source == null || images.isEmpty()) {
                 paintEmpty(content, cardX, cardY, cardWidth, cardHeight,
-                        source == null ? "One image at a time." : "No supported photos found.",
-                        source == null ? "Choose a source folder and PICLR will bring them here." : "Choose a folder with JPEG, PNG, GIF, or BMP photos.", false);
+                        source == null ? "Ready when you are" : "No supported photos found.",
+                        source == null ? "Choose a Source folder above to start sorting." : "Choose a folder with JPEG, PNG, GIF, or BMP photos.", false);
                 heartButton = null;
             } else {
                 paintLoading(content, cardX, cardY, cardWidth, cardHeight);
@@ -899,27 +900,7 @@ final class PiclrWindow extends JFrame {
         }
 
         private void paintBrandMark(Graphics2D g, double x, double y, double size) {
-            double scale = size / 27.0;
-            Graphics2D mark = (Graphics2D) g.create();
-            mark.translate(x, y);
-            mark.scale(scale, scale);
-            mark.rotate(Math.toRadians(-25), 9.5, 13.5);
-            mark.setColor(CORAL);
-            mark.fill(new RoundRectangle2D.Double(1, 3, 17, 21, 10, 10));
-            mark.dispose();
-            mark = (Graphics2D) g.create();
-            mark.translate(x, y);
-            mark.scale(scale, scale);
-            mark.translate(18.5, 13.5);
-            mark.rotate(Math.toRadians(25));
-            mark.scale(.82, .82);
-            mark.translate(-18.5, -13.5);
-            mark.setColor(new Color(0xf5f3f1));
-            mark.fill(new RoundRectangle2D.Double(10, 3, 17, 21, 10, 10));
-            mark.setColor(VIOLET);
-            mark.setStroke(new BasicStroke(2));
-            mark.draw(new RoundRectangle2D.Double(10, 3, 17, 21, 10, 10));
-            mark.dispose();
+            if (appIcon != null) g.drawImage(appIcon, (int) x, (int) y, (int) size, (int) size, null);
         }
 
         private void inspectCurrent() {
@@ -936,21 +917,25 @@ final class PiclrWindow extends JFrame {
             dialog.setVisible(true);
         }
 
-        private void drawFolder(Graphics2D g, int x, int y, Color color) {
+        private void drawTransferIcon(Graphics2D g, int tileX, int tileY, boolean outgoing, Color color) {
+            int iconSize = 20;
+            int x = tileX + (38 - iconSize) / 2;
+            int y = tileY + (38 - iconSize) / 2;
+            int center = x + iconSize / 2;
             g.setColor(color);
-            g.setStroke(new BasicStroke(1.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-            g.draw(new RoundRectangle2D.Double(x, y + 2, 16, 12, 3, 3));
-            g.drawLine(x + 1, y + 6, x + 15, y + 6);
-            g.drawLine(x + 3, y + 2, x + 7, y + 2);
-        }
-
-        private void drawCalendar(Graphics2D g, int x, int y, Color color) {
-            g.setColor(color);
-            g.setStroke(new BasicStroke(1.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-            g.drawRoundRect(x, y + 1, 15, 15, 3, 3);
-            g.drawLine(x, y + 5, x + 15, y + 5);
-            g.drawLine(x + 4, y - 1, x + 4, y + 3);
-            g.drawLine(x + 11, y - 1, x + 11, y + 3);
+            g.setStroke(new BasicStroke(1.8f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            g.drawLine(x + 3, y + 10, x + 3, y + 18);
+            g.drawLine(x + 3, y + 18, x + 17, y + 18);
+            g.drawLine(x + 17, y + 18, x + 17, y + 10);
+            if (outgoing) {
+                g.drawLine(center, y + 15, center, y + 4);
+                g.drawLine(center, y + 4, center - 3, y + 7);
+                g.drawLine(center, y + 4, center + 3, y + 7);
+            } else {
+                g.drawLine(center, y + 2, center, y + 14);
+                g.drawLine(center, y + 14, center - 3, y + 11);
+                g.drawLine(center, y + 14, center + 3, y + 11);
+            }
         }
 
         private void drawCentered(Graphics2D g, String text, double x, double y, double width, double height) {
