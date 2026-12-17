@@ -21,7 +21,7 @@ CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$(pwd)=." cargo build --release --o
 
 Double-click `PICLR.desktop` in this directory to run `target/release/piclr` directly. The launcher uses the desktop entry's `%k` location to find its directory, handles both local file paths and `file:` URIs, and passes no arguments. It requires `/usr/bin/python3` (present on Linux Mint 22.x) and does not invoke Cargo. Keep `PICLR.desktop`, `target/release/piclr`, and this project's bundled files together when copying or moving the directory. No project path is embedded in the launcher.
 
-The desktop file omits `Icon` because the desktop-entry format accepts an absolute icon path or an installed theme icon name, not a portable project-relative icon path. PICLR's native assets remain in the project and are included at build time; Nemo may display its generic launcher icon. Nemo can also ask you to mark a copied `.desktop` launcher as trusted before first launch. This is a file-manager trust prompt, not an installation step.
+On Linux, launch installs the bundled icon and a hidden user-level desktop entry under the XDG data directory. The entry is refreshed to point at the current project location, so copied and relocated projects can match their PICLR window to the taskbar icon. Nemo may ask you to mark a copied `.desktop` launcher as trusted before first launch; this is a file-manager trust prompt, not an installation step.
 
 The main screen has three controls: **Source** opens the image-folder picker, **Target** opens a save-location picker where you choose the parent and new folder name, and **Save** reviews and saves your staged choices. The target can be inside the source; PICLR creates it only when you confirm Save.
 

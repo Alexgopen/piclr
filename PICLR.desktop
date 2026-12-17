@@ -3,7 +3,10 @@ Version=1.0
 Type=Application
 Name=PICLR
 Comment=Sort local images into Left and Right folders
+Icon=piclr
+StartupWMClass=Piclr
 Exec=/usr/bin/python3 -c "import os,sys,urllib.parse; p=sys.argv[1]; u=urllib.parse.urlparse(p); p=urllib.parse.unquote(u.path) if u.scheme=='file' else p; d=os.path.dirname(os.path.realpath(p)); os.chdir(d); x=os.path.join(d,'target','release','piclr'); os.execv(x,[x])" %k
 TryExec=/usr/bin/python3
 Terminal=false
 StartupNotify=true
+NoDisplay=true

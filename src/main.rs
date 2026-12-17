@@ -7,6 +7,9 @@ use piclr::web::{ServerSession, router};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(all(feature = "tauri", target_os = "linux"))]
+    piclr::tauri_shell::bootstrap_desktop_integration();
+
     let source = std::env::args_os().nth(1).map(PathBuf::from);
     let ctx = AppContext::new();
     if let Some(path) = source {
