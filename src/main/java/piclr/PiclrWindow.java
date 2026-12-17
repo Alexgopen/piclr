@@ -4,7 +4,6 @@ import javax.imageio.ImageIO;
 import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
 import javax.swing.JDialog;
-import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JList;
@@ -170,12 +169,8 @@ final class PiclrWindow extends JFrame {
             showStatus("Finish this Target before choosing a different Source.");
             return;
         }
-        JFileChooser chooser = new JFileChooser(source == null ? null : source.toFile());
-        chooser.setDialogTitle("Choose the folder with your photos");
-        chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
-        chooser.setAcceptAllFileFilterUsed(false);
-        if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return;
-        Path selected = chooser.getSelectedFile().toPath();
+        Path selected = FolderPickerDialog.chooseSource(this, source);
+        if (selected == null) return;
         boolean staged = images.stream().anyMatch(image -> image.decision != null);
         if (staged && javax.swing.JOptionPane.showConfirmDialog(this,
                 "Start with a different folder? Unsaved choices will be cleared. Your photos will stay where they are.",
@@ -230,22 +225,11 @@ final class PiclrWindow extends JFrame {
             showStatus("This Target was created for the current sorting session and is locked.");
             return;
         }
-        JFileChooser chooser = new JFileChooser(target == null ? (source == null ? null : source.toFile()) : target.getParent().toFile());
-        chooser.setDialogTitle("Choose where to create the new folder");
-        chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
-        chooser.setAcceptAllFileFilterUsed(false);
-        if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return;
-        Path parent = chooser.getSelectedFile().toPath();
         String defaultName = target == null || target.getFileName() == null ? "Sorted" : target.getFileName().toString();
-        String name = javax.swing.JOptionPane.showInputDialog(this,
-                "Name the new folder PICLR will create:", defaultName);
-        if (name == null) return;
-        name = name.strip();
-        if (name.isEmpty() || name.equals(".") || name.equals("..") || name.contains("/") || name.contains("\\")) {
-            showStatus("Enter a simple folder name without path separators.");
-            return;
-        }
-        target = parent.resolve(name).toAbsolutePath().normalize();
+        Path start = target == null ? source : target.getParent();
+        FolderPickerDialog.TargetChoice choice = FolderPickerDialog.chooseTarget(this, start, defaultName);
+        if (choice == null) return;
+        target = choice.parent().resolve(choice.folderName()).toAbsolutePath().normalize();
         applyError = null;
         showStatus("Target set. PICLR will create it only when you press Save.");
     }
