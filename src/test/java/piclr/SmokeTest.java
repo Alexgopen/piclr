@@ -3,6 +3,7 @@ package piclr;
 import javax.imageio.ImageIO;
 import java.awt.Color;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
@@ -21,6 +22,7 @@ public final class SmokeTest {
             testConcurrentTargetCreation(work.resolve("race"));
             testChangedSourceRefused(work.resolve("changed"));
             testSymlinkRejected(work.resolve("links"));
+            testExifOrientation(work.resolve("orientation"));
             System.out.println("PICLR Java checks passed.");
         } finally {
             deleteTree(work);
@@ -157,6 +159,67 @@ public final class SmokeTest {
             return;
         }
         expect(IOException.class, () -> ImageCatalog.scan(source, null), "nested source symlink is rejected");
+    }
+
+    private static void testExifOrientation(Path base) throws Exception {
+        Files.createDirectories(base);
+        BufferedImage pixels = new BufferedImage(2, 3, BufferedImage.TYPE_INT_RGB);
+        pixels.setRGB(0, 0, Color.RED.getRGB());
+        pixels.setRGB(1, 0, Color.GREEN.getRGB());
+        pixels.setRGB(0, 1, Color.BLUE.getRGB());
+        pixels.setRGB(1, 1, Color.YELLOW.getRGB());
+        pixels.setRGB(0, 2, Color.MAGENTA.getRGB());
+        pixels.setRGB(1, 2, Color.CYAN.getRGB());
+        ByteArrayOutputStream jpegOutput = new ByteArrayOutputStream();
+        ImageIO.write(pixels, "jpeg", jpegOutput);
+        byte[] jpeg = jpegOutput.toByteArray();
+        byte[] exif = {
+                'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8,
+                0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0
+        };
+        int segmentLength = exif.length + 2;
+        ByteArrayOutputStream withExif = new ByteArrayOutputStream();
+        withExif.write(jpeg, 0, 2);
+        withExif.write(0xff);
+        withExif.write(0xe1);
+        withExif.write((segmentLength >>> 8) & 0xff);
+        withExif.write(segmentLength & 0xff);
+        withExif.write(exif);
+        withExif.write(jpeg, 2, jpeg.length - 2);
+        Path photo = base.resolve("rotated.jpg");
+        Files.write(photo, withExif.toByteArray());
+
+        ImageCatalog.ScanResult scan = ImageCatalog.scan(base, null);
+        ImageCatalog.Decoded decoded = ImageCatalog.decode(scan.root(), scan.images().get(0), scan.identity());
+        check(decoded.orientation() == 6, "JPEG EXIF orientation is read from image metadata");
+        check(ImageCatalog.displayWidth(decoded.image(), decoded.orientation()) == 3
+                        && ImageCatalog.displayHeight(decoded.image(), decoded.orientation()) == 2,
+                "rotated JPEG dimensions reflect display orientation");
+
+        Color[][] expected = {
+                {Color.RED, Color.GREEN, Color.BLUE, Color.YELLOW, Color.MAGENTA, Color.CYAN},
+                {Color.GREEN, Color.RED, Color.YELLOW, Color.BLUE, Color.CYAN, Color.MAGENTA},
+                {Color.CYAN, Color.MAGENTA, Color.YELLOW, Color.BLUE, Color.GREEN, Color.RED},
+                {Color.MAGENTA, Color.CYAN, Color.BLUE, Color.YELLOW, Color.RED, Color.GREEN},
+                {Color.RED, Color.BLUE, Color.MAGENTA, Color.GREEN, Color.YELLOW, Color.CYAN},
+                {Color.MAGENTA, Color.BLUE, Color.RED, Color.CYAN, Color.YELLOW, Color.GREEN},
+                {Color.CYAN, Color.YELLOW, Color.GREEN, Color.MAGENTA, Color.BLUE, Color.RED},
+                {Color.GREEN, Color.YELLOW, Color.CYAN, Color.RED, Color.BLUE, Color.MAGENTA}
+        };
+        for (int orientation = 1; orientation <= 8; orientation++) {
+            int displayWidth = ImageCatalog.displayWidth(pixels, orientation);
+            int displayHeight = ImageCatalog.displayHeight(pixels, orientation);
+            BufferedImage oriented = new BufferedImage(displayWidth, displayHeight, BufferedImage.TYPE_INT_RGB);
+            var graphics = oriented.createGraphics();
+            ImageCatalog.drawOriented(graphics, pixels, orientation, 0, 0, displayWidth, displayHeight);
+            graphics.dispose();
+            for (int index = 0; index < expected[orientation - 1].length; index++) {
+                int x = index % displayWidth;
+                int y = index / displayWidth;
+                check(oriented.getRGB(x, y) == expected[orientation - 1][index].getRGB(),
+                        "EXIF orientation " + orientation + " maps image pixels correctly");
+            }
+        }
     }
 
     private static ImageCatalog.ImageRecord find(List<ImageCatalog.ImageRecord> images, String relative) {

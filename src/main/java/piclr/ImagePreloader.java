@@ -17,8 +17,8 @@ import java.util.function.BiConsumer;
 
 /** Two-worker, prioritized look-ahead decoder with an LRU memory cap. */
 final class ImagePreloader implements AutoCloseable {
-    record Loaded(BufferedImage image, String sha256, long bytes) {}
-    private static final int LOOK_AHEAD = 8;
+    record Loaded(BufferedImage image, String sha256, long bytes, int orientation) {}
+    private static final int LOOK_AHEAD = 12;
     private static final int KEEP_PREVIOUS = 2;
 
     private final Object lock = new Object();
@@ -155,7 +155,7 @@ final class ImagePreloader implements AutoCloseable {
                  ImageCatalog.Identity taskSourceIdentity, long taskGeneration) {
             super(() -> {
                 ImageCatalog.Decoded decoded = ImageCatalog.decode(taskSource, record, taskSourceIdentity);
-                return new Loaded(decoded.image(), decoded.sha256(), decoded.decodedBytes());
+                return new Loaded(decoded.image(), decoded.sha256(), decoded.decodedBytes(), decoded.orientation());
             });
             this.record = record;
             this.priority = priority;

@@ -2,7 +2,13 @@ package piclr;
 
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
+import javax.imageio.metadata.IIOMetadata;
+import javax.imageio.metadata.IIOMetadataNode;
 import javax.imageio.stream.ImageInputStream;
+import org.w3c.dom.NamedNodeMap;
+import org.w3c.dom.Node;
+import java.awt.Graphics2D;
+import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -97,7 +103,7 @@ public final class ImageCatalog {
         }
     }
 
-    public record Decoded(BufferedImage image, String sha256, long decodedBytes) {}
+    public record Decoded(BufferedImage image, String sha256, long decodedBytes, int orientation) {}
     public record ScanResult(Path root, Identity identity, List<ImageRecord> images) {}
 
     public static ScanResult scan(Path selectedRoot, Path excludedTarget) throws IOException {
@@ -189,7 +195,11 @@ public final class ImageCatalog {
             if (!readers.hasNext()) throw new IOException("This image format is not supported by the bundled Java runtime.");
             ImageReader reader = readers.next();
             try {
-                reader.setInput(stream, true, true);
+                reader.setInput(stream, true, false);
+                int orientation = 1;
+                try { orientation = exifOrientation(reader.getImageMetadata(0)); }
+                catch (IOException | RuntimeException ignored) { }
+                if (orientation == 1) orientation = jpegExifOrientation(data.bytes);
                 int width = reader.getWidth(0);
                 int height = reader.getHeight(0);
                 long bytes = Math.multiplyExact(Math.multiplyExact((long) width, (long) height), 4L);
@@ -198,13 +208,149 @@ public final class ImageCatalog {
                 }
                 BufferedImage image = reader.read(0);
                 if (image == null) throw new IOException("The image could not be decoded.");
-                return new Decoded(image, data.sha256, (long) image.getWidth() * image.getHeight() * 4L);
+                return new Decoded(image, data.sha256, (long) image.getWidth() * image.getHeight() * 4L,
+                        orientation);
             } catch (ArithmeticException exception) {
                 throw new IOException("The image dimensions are too large.", exception);
             } finally {
                 reader.dispose();
             }
         }
+    }
+
+    private static int exifOrientation(IIOMetadata metadata) {
+        if (metadata == null) return 1;
+        String[] formats = metadata.getMetadataFormatNames();
+        if (formats == null) return 1;
+        for (String format : formats) {
+            try {
+                int orientation = findExifOrientation(metadata.getAsTree(format));
+                if (orientation >= 1 && orientation <= 8) return orientation;
+            } catch (IllegalArgumentException ignored) { }
+        }
+        return 1;
+    }
+
+    /** Reads only JPEG marker boundaries to find APP1 EXIF metadata; image decoding stays with ImageIO. */
+    private static int jpegExifOrientation(byte[] jpeg) {
+        if (jpeg.length < 4 || (jpeg[0] & 0xff) != 0xff || (jpeg[1] & 0xff) != 0xd8) return 1;
+        int offset = 2;
+        while (offset + 1 < jpeg.length && (jpeg[offset] & 0xff) == 0xff) {
+            while (offset < jpeg.length && (jpeg[offset] & 0xff) == 0xff) offset++;
+            if (offset >= jpeg.length) return 1;
+            int marker = jpeg[offset++] & 0xff;
+            if (marker == 0xd9 || marker == 0xda) return 1;
+            if (marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+            if (offset + 2 > jpeg.length) return 1;
+            int segmentLength = ((jpeg[offset] & 0xff) << 8) | (jpeg[offset + 1] & 0xff);
+            if (segmentLength < 2 || offset + segmentLength > jpeg.length) return 1;
+            if (marker == 0xe1) {
+                byte[] payload = java.util.Arrays.copyOfRange(jpeg, offset + 2,
+                        offset + segmentLength);
+                int orientation = parseExifOrientation(payload);
+                if (orientation != 1) return orientation;
+            }
+            offset += segmentLength;
+        }
+        return 1;
+    }
+
+    private static int findExifOrientation(Node node) {
+        if (node instanceof IIOMetadataNode metadataNode && "unknown".equals(node.getNodeName())) {
+            NamedNodeMap attributes = node.getAttributes();
+            Node marker = attributes == null ? null : attributes.getNamedItem("MarkerTag");
+            if (marker != null && "225".equals(marker.getNodeValue())
+                    && metadataNode.getUserObject() instanceof byte[] payload) {
+                int orientation = parseExifOrientation(payload);
+                if (orientation != 1) return orientation;
+            }
+        }
+        for (Node child = node.getFirstChild(); child != null; child = child.getNextSibling()) {
+            int orientation = findExifOrientation(child);
+            if (orientation != 1) return orientation;
+        }
+        return 1;
+    }
+
+    private static int parseExifOrientation(byte[] payload) {
+        int start = payload.length >= 6 && payload[0] == 'E' && payload[1] == 'x'
+                && payload[2] == 'i' && payload[3] == 'f' && payload[4] == 0 && payload[5] == 0 ? 6 : 0;
+        if (payload.length - start < 8) return 1;
+        boolean littleEndian;
+        if (payload[start] == 'I' && payload[start + 1] == 'I') littleEndian = true;
+        else if (payload[start] == 'M' && payload[start + 1] == 'M') littleEndian = false;
+        else return 1;
+        if (readU16(payload, start + 2, littleEndian) != 42) return 1;
+        long offset = readU32(payload, start + 4, littleEndian);
+        long directoryLong = start + offset;
+        if (directoryLong < start || directoryLong + 2 > payload.length) return 1;
+        int directory = (int) directoryLong;
+        int entries = readU16(payload, directory, littleEndian);
+        int limit = Math.min(entries, (payload.length - directory - 2) / 12);
+        for (int index = 0; index < limit; index++) {
+            int entry = directory + 2 + index * 12;
+            if (readU16(payload, entry, littleEndian) != 0x0112
+                    || readU16(payload, entry + 2, littleEndian) != 3) continue;
+            long count = readU32(payload, entry + 4, littleEndian);
+            if (count < 1) continue;
+            long valuePosition = count == 1 ? entry + 8L : start + readU32(payload, entry + 8, littleEndian);
+            if (valuePosition < start || valuePosition + 2 > payload.length) return 1;
+            int value = readU16(payload, (int) valuePosition, littleEndian);
+            return value >= 1 && value <= 8 ? value : 1;
+        }
+        return 1;
+    }
+
+    private static int readU16(byte[] bytes, int offset, boolean littleEndian) {
+        if (offset < 0 || offset + 2 > bytes.length) return 0;
+        int first = bytes[offset] & 0xff;
+        int second = bytes[offset + 1] & 0xff;
+        return littleEndian ? first | second << 8 : first << 8 | second;
+    }
+
+    private static long readU32(byte[] bytes, int offset, boolean littleEndian) {
+        if (offset < 0 || offset + 4 > bytes.length) return Long.MAX_VALUE;
+        long first = bytes[offset] & 0xffL;
+        long second = bytes[offset + 1] & 0xffL;
+        long third = bytes[offset + 2] & 0xffL;
+        long fourth = bytes[offset + 3] & 0xffL;
+        return littleEndian ? first | second << 8 | third << 16 | fourth << 24
+                : first << 24 | second << 16 | third << 8 | fourth;
+    }
+
+    public static int displayWidth(BufferedImage image, int orientation) {
+        return orientation >= 5 && orientation <= 8 ? image.getHeight() : image.getWidth();
+    }
+
+    public static int displayHeight(BufferedImage image, int orientation) {
+        return orientation >= 5 && orientation <= 8 ? image.getWidth() : image.getHeight();
+    }
+
+    /** Draws an image in its EXIF display orientation without changing its pixels or source file. */
+    public static void drawOriented(Graphics2D graphics, BufferedImage image, int orientation,
+                                    int x, int y, int width, int height) {
+        int sourceWidth = image.getWidth();
+        int sourceHeight = image.getHeight();
+        int displayWidth = displayWidth(image, orientation);
+        int displayHeight = displayHeight(image, orientation);
+        AffineTransform transform = new AffineTransform();
+        transform.translate(x, y);
+        transform.scale(width / (double) displayWidth, height / (double) displayHeight);
+        transform.concatenate(orientationTransform(orientation, sourceWidth, sourceHeight));
+        graphics.drawImage(image, transform, null);
+    }
+
+    private static AffineTransform orientationTransform(int orientation, int width, int height) {
+        return switch (orientation) {
+            case 2 -> new AffineTransform(-1, 0, 0, 1, width, 0);
+            case 3 -> new AffineTransform(-1, 0, 0, -1, width, height);
+            case 4 -> new AffineTransform(1, 0, 0, -1, 0, height);
+            case 5 -> new AffineTransform(0, 1, 1, 0, 0, 0);
+            case 6 -> new AffineTransform(0, 1, -1, 0, height, 0);
+            case 7 -> new AffineTransform(0, -1, -1, 0, height, width);
+            case 8 -> new AffineTransform(0, -1, 1, 0, 0, width);
+            default -> new AffineTransform();
+        };
     }
 
     public static String hash(Path root, Path relative, Identity expected, Identity rootIdentity) throws IOException {
