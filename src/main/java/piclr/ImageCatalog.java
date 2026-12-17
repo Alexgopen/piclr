@@ -43,6 +43,10 @@ public final class ImageCatalog {
     public static final long MAX_COMPRESSED_BYTES = 32L * 1024 * 1024;
     public static final long MAX_DECODED_BYTES = 96L * 1024 * 1024;
     public static final long MAX_CACHE_BYTES = 256L * 1024 * 1024;
+    public static final int PREVIEW_MAX_WIDTH = 576;
+    public static final int PREVIEW_MAX_HEIGHT = 466;
+    public static final int THUMBNAIL_WIDTH = 76;
+    public static final int THUMBNAIL_HEIGHT = 52;
     private static final long MAX_PIXELS = MAX_DECODED_BYTES / 4;
     private static final Set<String> FORMATS = Set.of("jpg", "jpeg", "png", "gif", "bmp");
 
@@ -103,7 +107,10 @@ public final class ImageCatalog {
         }
     }
 
-    public record Decoded(BufferedImage image, String sha256, long decodedBytes, int orientation) {}
+    public record Decoded(BufferedImage image, BufferedImage preview, String sha256,
+                          long decodedBytes, int orientation) {}
+    public record Previews(BufferedImage display, BufferedImage thumbnail, String sha256,
+                           int orientation, int width, int height) {}
     public record ScanResult(Path root, Identity identity, List<ImageRecord> images) {}
 
     public static ScanResult scan(Path selectedRoot, Path excludedTarget) throws IOException {
@@ -196,10 +203,7 @@ public final class ImageCatalog {
             ImageReader reader = readers.next();
             try {
                 reader.setInput(stream, true, false);
-                int orientation = 1;
-                try { orientation = exifOrientation(reader.getImageMetadata(0)); }
-                catch (IOException | RuntimeException ignored) { }
-                if (orientation == 1) orientation = jpegExifOrientation(data.bytes);
+                int orientation = readOrientation(reader, data.bytes);
                 int width = reader.getWidth(0);
                 int height = reader.getHeight(0);
                 long bytes = Math.multiplyExact(Math.multiplyExact((long) width, (long) height), 4L);
@@ -208,14 +212,61 @@ public final class ImageCatalog {
                 }
                 BufferedImage image = reader.read(0);
                 if (image == null) throw new IOException("The image could not be decoded.");
-                return new Decoded(image, data.sha256, (long) image.getWidth() * image.getHeight() * 4L,
-                        orientation);
+                BufferedImage preview = createDisplayPreview(image, orientation,
+                        PREVIEW_MAX_WIDTH, PREVIEW_MAX_HEIGHT);
+                long imageBytes = (long) image.getWidth() * image.getHeight() * 4L;
+                long previewBytes = (long) preview.getWidth() * preview.getHeight() * 4L;
+                return new Decoded(image, preview, data.sha256, imageBytes + previewBytes, orientation);
             } catch (ArithmeticException exception) {
                 throw new IOException("The image dimensions are too large.", exception);
             } finally {
                 reader.dispose();
             }
         }
+    }
+
+    /** Builds display and filmstrip previews from decoder-subsampled pixels. */
+    public static Previews decodePreviews(Path root, ImageRecord record,
+                                          Identity rootIdentity) throws IOException {
+        ReadData data = read(root, record.relativePath, record.identity, rootIdentity, record.sha256);
+        try (ImageInputStream stream = ImageIO.createImageInputStream(new ByteArrayInputStream(data.bytes))) {
+            if (stream == null) throw new IOException("This image format is not supported by the bundled Java runtime.");
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(stream);
+            if (!readers.hasNext()) throw new IOException("This image format is not supported by the bundled Java runtime.");
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(stream, true, false);
+                int orientation = readOrientation(reader, data.bytes);
+                int width = reader.getWidth(0);
+                int height = reader.getHeight(0);
+                if (width <= 0 || height <= 0) throw new IOException("The image dimensions are invalid.");
+                int sample = sampleFactor(width, height, PREVIEW_MAX_WIDTH * 2, PREVIEW_MAX_HEIGHT * 2);
+                javax.imageio.ImageReadParam parameters = reader.getDefaultReadParam();
+                parameters.setSourceSubsampling(sample, sample, 0, 0);
+                BufferedImage sampled = reader.read(0, parameters);
+                if (sampled == null) throw new IOException("The image preview could not be decoded.");
+                BufferedImage display = createDisplayPreview(sampled, orientation,
+                        PREVIEW_MAX_WIDTH, PREVIEW_MAX_HEIGHT);
+                BufferedImage thumbnail = renderThumbnail(sampled, orientation);
+                return new Previews(display, thumbnail, data.sha256, orientation, width, height);
+            } catch (IllegalArgumentException | ArithmeticException error) {
+                throw new IOException("The image dimensions are invalid.", error);
+            } finally {
+                reader.dispose();
+            }
+        }
+    }
+
+    private static int sampleFactor(int width, int height, int maxWidth, int maxHeight) {
+        return Math.max(1, (int) Math.ceil(Math.max(width / (double) maxWidth,
+                height / (double) maxHeight)));
+    }
+
+    private static int readOrientation(ImageReader reader, byte[] encoded) {
+        int orientation = 1;
+        try { orientation = exifOrientation(reader.getImageMetadata(0)); }
+        catch (IOException | RuntimeException ignored) { }
+        return orientation == 1 ? jpegExifOrientation(encoded) : orientation;
     }
 
     private static int exifOrientation(IIOMetadata metadata) {
@@ -319,11 +370,83 @@ public final class ImageCatalog {
     }
 
     public static int displayWidth(BufferedImage image, int orientation) {
-        return orientation >= 5 && orientation <= 8 ? image.getHeight() : image.getWidth();
+        return displayWidth(image.getWidth(), image.getHeight(), orientation);
     }
 
     public static int displayHeight(BufferedImage image, int orientation) {
-        return orientation >= 5 && orientation <= 8 ? image.getWidth() : image.getHeight();
+        return displayHeight(image.getWidth(), image.getHeight(), orientation);
+    }
+
+    public static int displayWidth(int width, int height, int orientation) {
+        return orientation >= 5 && orientation <= 8 ? height : width;
+    }
+
+    public static int displayHeight(int width, int height, int orientation) {
+        return orientation >= 5 && orientation <= 8 ? width : height;
+    }
+
+    /** Renders a display-sized, orientation-correct preview away from the Swing event thread. */
+    private static BufferedImage createDisplayPreview(BufferedImage image, int orientation,
+                                                       int maxWidth, int maxHeight) {
+        int displayWidth = displayWidth(image, orientation);
+        int displayHeight = displayHeight(image, orientation);
+        double fit = Math.min(maxWidth / (double) displayWidth, maxHeight / (double) displayHeight);
+        int width = Math.max(1, (int) Math.round(displayWidth * fit));
+        int height = Math.max(1, (int) Math.round(displayHeight * fit));
+        BufferedImage current = image;
+        int currentOrientation = orientation;
+        int currentWidth = displayWidth;
+        int currentHeight = displayHeight;
+        while (currentWidth > width * 2 || currentHeight > height * 2) {
+            int nextWidth = Math.max(width, (currentWidth + 1) / 2);
+            int nextHeight = Math.max(height, (currentHeight + 1) / 2);
+            current = scaleOriented(current, currentOrientation, nextWidth, nextHeight);
+            currentOrientation = 1;
+            currentWidth = nextWidth;
+            currentHeight = nextHeight;
+        }
+        if (currentWidth != width || currentHeight != height || current == image) {
+            current = scaleOriented(current, currentOrientation, width, height);
+        }
+        return current;
+    }
+
+    private static BufferedImage scaleOriented(BufferedImage image, int orientation, int width, int height) {
+        BufferedImage scaled = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D graphics = scaled.createGraphics();
+        graphics.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,
+                java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+        graphics.setRenderingHint(java.awt.RenderingHints.KEY_RENDERING,
+                java.awt.RenderingHints.VALUE_RENDER_QUALITY);
+        graphics.setRenderingHint(java.awt.RenderingHints.KEY_ALPHA_INTERPOLATION,
+                java.awt.RenderingHints.VALUE_ALPHA_INTERPOLATION_QUALITY);
+        drawOriented(graphics, image, orientation, 0, 0, width, height);
+        graphics.dispose();
+        return scaled;
+    }
+
+    private static BufferedImage renderThumbnail(BufferedImage image, int orientation) {
+        int displayWidth = displayWidth(image, orientation);
+        int displayHeight = displayHeight(image, orientation);
+        double fit = Math.min(THUMBNAIL_WIDTH / (double) displayWidth,
+                THUMBNAIL_HEIGHT / (double) displayHeight);
+        int width = Math.max(1, (int) Math.round(displayWidth * fit));
+        int height = Math.max(1, (int) Math.round(displayHeight * fit));
+        BufferedImage thumbnail = new BufferedImage(THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT,
+                BufferedImage.TYPE_INT_ARGB);
+        Graphics2D graphics = thumbnail.createGraphics();
+        graphics.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,
+                java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+        graphics.setRenderingHint(java.awt.RenderingHints.KEY_RENDERING,
+                java.awt.RenderingHints.VALUE_RENDER_QUALITY);
+        drawOriented(graphics, image, orientation, (THUMBNAIL_WIDTH - width) / 2,
+                (THUMBNAIL_HEIGHT - height) / 2, width, height);
+        graphics.dispose();
+        return thumbnail;
+    }
+
+    public static BufferedImage thumbnailFromPreview(BufferedImage preview) {
+        return renderThumbnail(preview, 1);
     }
 
     /** Draws an image in its EXIF display orientation without changing its pixels or source file. */

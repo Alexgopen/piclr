@@ -24,6 +24,7 @@ import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.Image;
 import java.awt.RenderingHints;
+import java.awt.Shape;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.geom.Path2D;
@@ -54,6 +55,7 @@ final class PiclrWindow extends JFrame {
     private static final Color CARD = new Color(0x202129);
     private static final int BASE_WIDTH = 1200;
     private static final int BASE_HEIGHT = 820;
+    private static final long FILMSTRIP_SCROLL_NANOS = 230_000_000L;
 
     private final Image appIcon;
     private final Canvas canvas = new Canvas();
@@ -85,7 +87,11 @@ final class PiclrWindow extends JFrame {
     private double pointerStartX;
     private double pointerStartY;
     private Timer swipeTimer;
+    private Timer filmstripTimer;
     private Timer loadingTimer;
+    private double filmstripOffset;
+    private double filmstripOffsetFrom;
+    private long filmstripStarted;
     private int lastCursorForPreload = -1;
     private Path lastSourceForPreload;
 
@@ -104,6 +110,7 @@ final class PiclrWindow extends JFrame {
                 preloader.close();
                 if (loadingTimer != null) loadingTimer.stop();
                 if (swipeTimer != null) swipeTimer.stop();
+                if (filmstripTimer != null) filmstripTimer.stop();
             }
         });
         loadingTimer = new Timer(90, event -> canvas.repaint());
@@ -192,6 +199,7 @@ final class PiclrWindow extends JFrame {
                     sourceIdentity = result.identity();
                     images = new ArrayList<>(result.images());
                     cursor = images.isEmpty() ? 0 : 0;
+                    resetFilmstrip();
                     target = null;
                     destinationLease = null;
                     appliedLeft = 0;
@@ -449,13 +457,13 @@ final class PiclrWindow extends JFrame {
 
     private void classify(ImageCatalog.Side side) {
         ImageCatalog.ImageRecord image = current();
-        if (image == null || scanning || applyPreparing || preloader.get(image.id) == null) {
-            if (image != null && preloader.get(image.id) == null) showStatus("Wait for this photo to finish loading.");
+        if (image == null || scanning || applyPreparing || preloader.getDisplayPreview(image.id) == null) {
             return;
         }
-        ImagePreloader.Loaded loaded = preloader.get(image.id);
+        int oldCursor = cursor;
         stage(image, side, image.liked);
-        swipeAnimations.add(new SwipeAnimation(canvas.snapshotCard(image, loaded), side, System.nanoTime()));
+        animateFilmstrip(oldCursor, cursor);
+        swipeAnimations.add(new SwipeAnimation(canvas.snapshotCard(image), side, System.nanoTime()));
         while (swipeAnimations.size() > 10) swipeAnimations.remove(0);
         swipeBusy = true;
         if (swipeTimer == null) {
@@ -504,7 +512,7 @@ final class PiclrWindow extends JFrame {
 
     private void toggleLike() {
         ImageCatalog.ImageRecord image = current();
-        if (image == null || swipeBusy || applyPreparing || preloader.get(image.id) == null) return;
+        if (image == null || swipeBusy || applyPreparing || preloader.getDisplayPreview(image.id) == null) return;
         boolean before = image.liked;
         image.liked = !before;
         undo.push(new Change(image.id, image.decision, before, image.decision, image.liked, cursor, -1));
@@ -513,12 +521,74 @@ final class PiclrWindow extends JFrame {
     }
 
     private void navigate(int direction) {
-        if (swipeBusy || scanning || applyPreparing) return;
+        if (swipeBusy || scanning || applying || applyPreparing) return;
         int next = direction < 0 ? previousReviewable(cursor) : nextReviewable(cursor + 1);
         if (next < 0) return;
+        int oldCursor = cursor;
         cursor = next;
+        animateFilmstrip(oldCursor, cursor);
         refreshPreloader();
         canvas.repaint();
+    }
+
+    private boolean canNavigateBack() {
+        return source != null && !swipeBusy && !scanning && !applying && !applyPreparing
+                && previousReviewable(cursor) >= 0;
+    }
+
+    private void jumpTo(int index) {
+        if (swipeBusy || scanning || applying || applyPreparing || index < 0 || index >= images.size()
+                || inFlight.contains(images.get(index).id)) return;
+        int oldCursor = cursor;
+        cursor = index;
+        animateFilmstrip(oldCursor, cursor);
+        refreshPreloader();
+        canvas.repaint();
+    }
+
+    private int filmstripAnchor(int index) {
+        return images.isEmpty() ? -1 : Math.max(0, Math.min(index, images.size() - 1));
+    }
+
+    private double currentFilmstripOffset() {
+        if (filmstripTimer == null || !filmstripTimer.isRunning()) return filmstripOffset;
+        double t = Math.min(1.0, (System.nanoTime() - filmstripStarted) / (double) FILMSTRIP_SCROLL_NANOS);
+        double eased = t * t * (3 - 2 * t);
+        return filmstripOffsetFrom * (1 - eased);
+    }
+
+    private void animateFilmstrip(int previousCursor, int nextCursor) {
+        int previous = filmstripAnchor(previousCursor);
+        int next = filmstripAnchor(nextCursor);
+        if (previous < 0 || next < 0 || previous == next) return;
+        filmstripOffsetFrom = currentFilmstripOffset() + next - previous;
+        filmstripStarted = System.nanoTime();
+        filmstripOffset = filmstripOffsetFrom;
+        if (filmstripTimer == null) {
+            filmstripTimer = new Timer(16, event -> advanceFilmstrip());
+            filmstripTimer.setCoalesce(true);
+        }
+        if (!filmstripTimer.isRunning()) filmstripTimer.start();
+        canvas.repaint();
+    }
+
+    private void advanceFilmstrip() {
+        double t = Math.min(1.0, (System.nanoTime() - filmstripStarted) / (double) FILMSTRIP_SCROLL_NANOS);
+        double eased = t * t * (3 - 2 * t);
+        filmstripOffset = filmstripOffsetFrom * (1 - eased);
+        if (t >= 1) {
+            filmstripOffset = 0;
+            filmstripOffsetFrom = 0;
+            filmstripTimer.stop();
+        }
+        canvas.repaint();
+    }
+
+    private void resetFilmstrip() {
+        if (filmstripTimer != null) filmstripTimer.stop();
+        filmstripOffset = 0;
+        filmstripOffsetFrom = 0;
+        filmstripStarted = 0;
     }
 
     private void undo() {
@@ -550,11 +620,13 @@ final class PiclrWindow extends JFrame {
     private void applyChange(Change change, boolean forward) {
         int index = findIndex(change.id);
         if (index < 0) return;
+        int oldCursor = cursor;
         ImageCatalog.ImageRecord image = images.get(index);
         image.decision = forward ? change.nextSide : change.previousSide;
         image.liked = forward ? change.nextLiked : change.previousLiked;
         cursor = forward && change.cursorAfter >= 0 ? nextReviewable(change.cursorAfter) : index;
         if (cursor < 0) cursor = index;
+        animateFilmstrip(oldCursor, cursor);
         refreshPreloader();
     }
 
@@ -603,6 +675,8 @@ final class PiclrWindow extends JFrame {
                           ImageCatalog.Side nextSide, boolean nextLiked,
                           int previousIndex, int cursorAfter) {}
 
+    private record ThumbnailHit(Rectangle bounds, int index) {}
+
     private static final class SwipeAnimation {
         final BufferedImage card;
         final ImageCatalog.Side side;
@@ -641,10 +715,12 @@ final class PiclrWindow extends JFrame {
         private double offsetX;
         private double offsetY;
         private Rectangle card;
+        private Rectangle backButton;
         private Rectangle sourceButton;
         private Rectangle targetButton;
         private Rectangle saveButton;
         private Rectangle heartButton;
+        private final List<ThumbnailHit> thumbnailHits = new ArrayList<>();
 
         Canvas() {
             setPreferredSize(new Dimension(BASE_WIDTH, BASE_HEIGHT));
@@ -676,6 +752,16 @@ final class PiclrWindow extends JFrame {
                             return;
                         }
                     }
+                    if (backButton != null && backButton.contains(point.x, point.y)) {
+                        navigate(-1);
+                        return;
+                    }
+                    for (ThumbnailHit hit : thumbnailHits) {
+                        if (hit.bounds().contains(point.x, point.y)) {
+                            jumpTo(hit.index());
+                            return;
+                        }
+                    }
                     if (sourceButton != null && sourceButton.contains(point.x, point.y)) chooseSource();
                     else if (targetButton != null && targetButton.contains(point.x, point.y)) chooseTarget();
                     else if (saveButton != null && saveButton.contains(point.x, point.y)) reviewSave();
@@ -683,7 +769,9 @@ final class PiclrWindow extends JFrame {
                 }
                 @Override public void mouseMoved(MouseEvent event) {
                     PointLogical point = logical(event.getX(), event.getY());
-                    boolean hand = (sourceButton != null && sourceButton.contains(point.x, point.y))
+                    boolean hand = (backButton != null && backButton.contains(point.x, point.y) && canNavigateBack())
+                            || thumbnailHits.stream().anyMatch(hit -> hit.bounds().contains(point.x, point.y))
+                            || (sourceButton != null && sourceButton.contains(point.x, point.y))
                             || (targetButton != null && targetButton.contains(point.x, point.y))
                             || (saveButton != null && saveButton.contains(point.x, point.y))
                             || (heartButton != null && heartButton.contains(point.x, point.y));
@@ -703,7 +791,7 @@ final class PiclrWindow extends JFrame {
             Graphics2D g = (Graphics2D) raw.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
             scale = Math.min(getWidth() / (double) BASE_WIDTH, getHeight() / (double) BASE_HEIGHT);
             offsetX = (getWidth() - BASE_WIDTH * scale) / 2;
             offsetY = (getHeight() - BASE_HEIGHT * scale) / 2;
@@ -713,8 +801,9 @@ final class PiclrWindow extends JFrame {
             paintHeader(g);
             paintProgress(g);
             paintCard(g);
-            paintFooter(g);
             paintInfoCard(g);
+            paintFilmstrip(g);
+            paintFooter(g);
             g.dispose();
         }
 
@@ -724,10 +813,29 @@ final class PiclrWindow extends JFrame {
         }
 
         private void paintHeader(Graphics2D g) {
-            paintBrandMark(g, 33, 31, 27);
+            backButton = new Rectangle(24, 23, 40, 40);
+            boolean backEnabled = canNavigateBack();
+            rounded(g, backButton.x, backButton.y + 2, backButton.width, backButton.height, 14,
+                    new Color(0x14201a18, true));
+            rounded(g, backButton.x, backButton.y, backButton.width, backButton.height, 14, SURFACE);
+            g.setColor(backEnabled ? LINE : new Color(0xffefedeb));
+            g.setStroke(new BasicStroke(1));
+            g.draw(new RoundRectangle2D.Double(backButton.x + .5, backButton.y + .5,
+                    backButton.width - 1, backButton.height - 1, 14, 14));
+            g.setColor(backEnabled ? INK : new Color(0xffb9b5b3));
+            g.setStroke(new BasicStroke(2.1f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            Path2D back = new Path2D.Double();
+            back.moveTo(backButton.x + 23, backButton.y + 12);
+            back.lineTo(backButton.x + 15, backButton.y + 20);
+            back.lineTo(backButton.x + 23, backButton.y + 28);
+            back.moveTo(backButton.x + 15, backButton.y + 20);
+            back.lineTo(backButton.x + 29, backButton.y + 20);
+            g.draw(back);
+
+            paintBrandMark(g, 82, 31, 27);
             g.setFont(new Font("Dialog", Font.BOLD, 25));
             g.setColor(new Color(0x29262d));
-            g.drawString("piclr", 72, 54);
+            g.drawString("piclr", 118, 54);
 
             sourceButton = new Rectangle(550, 18, 242, 58);
             targetButton = new Rectangle(804, 18, 242, 58);
@@ -787,14 +895,13 @@ final class PiclrWindow extends JFrame {
 
         private void paintCard(Graphics2D g) {
             double cardWidth = Math.min(620, BASE_WIDTH - 90);
-            double cardHeight = Math.min(565, BASE_HEIGHT - 255);
+            double cardHeight = Math.min(510, BASE_HEIGHT - 255);
             double cardX = (BASE_WIDTH - cardWidth) / 2;
-            double cardY = 165;
+            double cardY = 150;
             card = new Rectangle((int) cardX, (int) cardY, (int) cardWidth, (int) cardHeight);
             ImageCatalog.ImageRecord image = current();
-            ImagePreloader.Loaded loaded = image == null ? null : preloader.get(image.id);
             if (swipeAnimations.isEmpty()) {
-                paintCardLayer(g, cardX, cardY, cardWidth, cardHeight, image, loaded, true,
+                paintCardLayer(g, cardX, cardY, cardWidth, cardHeight, image, true,
                         cursor >= images.size() && !images.isEmpty());
                 return;
             }
@@ -808,7 +915,7 @@ final class PiclrWindow extends JFrame {
             behind.translate(centerX, centerY);
             behind.scale(backScale, backScale);
             behind.translate(-centerX, -centerY);
-            paintCardLayer(behind, cardX, cardY, cardWidth, cardHeight, image, loaded, false,
+            paintCardLayer(behind, cardX, cardY, cardWidth, cardHeight, image, false,
                     cursor >= images.size() && !images.isEmpty());
             behind.dispose();
 
@@ -824,39 +931,35 @@ final class PiclrWindow extends JFrame {
             }
         }
 
-        private BufferedImage snapshotCard(ImageCatalog.ImageRecord image, ImagePreloader.Loaded loaded) {
+        private BufferedImage snapshotCard(ImageCatalog.ImageRecord image) {
             int width = Math.min(620, BASE_WIDTH - 90);
-            int height = Math.min(565, BASE_HEIGHT - 255);
+            int height = Math.min(510, BASE_HEIGHT - 255);
             BufferedImage snapshot = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
             Graphics2D g = snapshot.createGraphics();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-            paintCardLayer(g, 0, 0, width, height, image, loaded, false, false);
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+            paintCardLayer(g, 0, 0, width, height, image, false, false);
             g.dispose();
             return snapshot;
         }
 
         private void paintCardLayer(Graphics2D g, double x, double y, double width, double height,
-                                    ImageCatalog.ImageRecord image, ImagePreloader.Loaded loaded,
-                                    boolean interactive, boolean allCaughtUp) {
+                                    ImageCatalog.ImageRecord image, boolean interactive, boolean allCaughtUp) {
             g.setColor(new Color(0x1b171b18, true));
             g.fill(new RoundRectangle2D.Double(x, y + 12, width, height, 30, 30));
             rounded(g, x, y, width, height, 28, CARD);
-            if (loaded != null && image != null) {
-                BufferedImage picture = loaded.image();
-                int displayWidth = ImageCatalog.displayWidth(picture, loaded.orientation());
-                int displayHeight = ImageCatalog.displayHeight(picture, loaded.orientation());
-                double inset = 22;
-                double availableW = width - inset * 2;
-                double availableH = height - inset * 2;
-                double fit = Math.min(availableW / displayWidth, availableH / displayHeight);
-                int drawW = (int) Math.round(displayWidth * fit);
-                int drawH = (int) Math.round(displayHeight * fit);
+            ImagePreloader.DisplayPreview ready = image == null ? null : preloader.getDisplayPreview(image.id);
+            if (ready != null && image != null) {
+                BufferedImage preview = ready.image();
+                int drawW = preview.getWidth();
+                int drawH = preview.getHeight();
                 int drawX = (int) (x + (width - drawW) / 2);
                 int drawY = (int) (y + (height - drawH) / 2);
-                ImageCatalog.drawOriented(g, picture, loaded.orientation(), drawX, drawY, drawW, drawH);
-                paintMetadata(g, image, picture, loaded.orientation(), x, y, width, height);
+                g.drawImage(preview, drawX, drawY, null);
+                int displayWidth = ImageCatalog.displayWidth(ready.width(), ready.height(), ready.orientation());
+                int displayHeight = ImageCatalog.displayHeight(ready.width(), ready.height(), ready.orientation());
+                paintMetadata(g, image, displayWidth, displayHeight, x, y, width, height);
                 paintHeart(g, x + width - 68, y + height - 68, 50, image.liked);
                 if (interactive) heartButton = new Rectangle((int) (x + width - 78), (int) (y + height - 78), 70, 70);
                 if (image.decision != null) paintDecisionStamp(g, x, y, width, image.decision);
@@ -892,16 +995,13 @@ final class PiclrWindow extends JFrame {
 
         private void paintLoading(Graphics2D g, double x, double y, double width, double height) {
             g.setColor(new Color(0x9b98a5));
-            g.setFont(new Font("Dialog", Font.PLAIN, 14));
-            drawCentered(g, "Getting your photo ready…", x, y + height / 2 - 10, width, 24);
-            g.setColor(CORAL);
-            g.setStroke(new BasicStroke(2.4f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-            int angle = (int) ((System.currentTimeMillis() / 8) % 360);
-            g.drawArc((int) (x + width / 2 - 17), (int) (y + height / 2 - 42), 34, 34, angle, 245);
+            g.setFont(new Font("Dialog", Font.PLAIN, 13));
+            drawCentered(g, "Loading preview…", x, y + height / 2 - 8, width, 20);
         }
 
-        private void paintMetadata(Graphics2D g, ImageCatalog.ImageRecord image, BufferedImage picture,
-                                   int orientation, double x, double y, double width, double height) {
+        private void paintMetadata(Graphics2D g, ImageCatalog.ImageRecord image,
+                                   int displayWidth, int displayHeight,
+                                   double x, double y, double width, double height) {
             int heightOverlay = 76;
             g.setPaint(new GradientPaint(0, (float) (y + height - heightOverlay), new Color(0x00202129, true),
                     0, (float) (y + height), new Color(0xc0202129, true)));
@@ -915,8 +1015,7 @@ final class PiclrWindow extends JFrame {
             g.setColor(new Color(0xcbd0d9));
             g.setFont(new Font("Dialog", Font.PLAIN, 11));
             g.drawString(formatBytes(image.size) + "   ·   "
-                            + ImageCatalog.displayWidth(picture, orientation) + " × "
-                            + ImageCatalog.displayHeight(picture, orientation),
+                            + displayWidth + " × " + displayHeight,
                     (int) x + 24, (int) (y + height - 13));
         }
 
@@ -953,7 +1052,61 @@ final class PiclrWindow extends JFrame {
             g.setColor(new Color(0x8d8790));
             g.setFont(new Font("Dialog", Font.PLAIN, 11));
             drawCentered(g, "Drag left or right to sort     ·     Tap the heart to save a favorite     ·     Double-click to enlarge",
-                    150, BASE_HEIGHT - 29, BASE_WIDTH - 300, 20);
+                    150, BASE_HEIGHT - 26, BASE_WIDTH - 300, 20);
+        }
+
+        private void paintFilmstrip(Graphics2D g) {
+            thumbnailHits.clear();
+            if (source == null || images.isEmpty()) return;
+            int anchor = filmstripAnchor(cursor);
+            int tileWidth = 76;
+            int tileHeight = 52;
+            int gap = 8;
+            int y = 738;
+            int viewportX = 100;
+            int viewportWidth = BASE_WIDTH - 200;
+            double step = tileWidth + gap;
+            double centerX = BASE_WIDTH / 2.0;
+            double offset = currentFilmstripOffset();
+
+            g.setFont(new Font("Dialog", Font.BOLD, 9));
+            g.setColor(MUTED);
+            g.drawString("RECENT + NEXT", viewportX, y - 8);
+
+            int first = Math.max(0, (int) Math.floor(anchor - offset
+                    + (viewportX - centerX - tileWidth / 2.0) / step) - 1);
+            int limit = Math.min(images.size(), (int) Math.ceil(anchor - offset
+                    + (viewportX + viewportWidth - centerX + tileWidth / 2.0) / step) + 2);
+            Shape oldClip = g.getClip();
+            g.clipRect(viewportX, y, viewportWidth, tileHeight);
+            for (int index = first; index < limit; index++) {
+                int x = (int) Math.round(centerX + (index - anchor + offset) * step - tileWidth / 2.0);
+                Rectangle tile = new Rectangle(x, y, tileWidth, tileHeight);
+                java.awt.Rectangle clipped = tile.intersection(
+                        new java.awt.Rectangle(viewportX, y, viewportWidth, tileHeight));
+                if (!clipped.isEmpty()) {
+                    thumbnailHits.add(new ThumbnailHit(new Rectangle(clipped.x, clipped.y,
+                            clipped.width, clipped.height), index));
+                }
+                ImageCatalog.ImageRecord record = images.get(index);
+                Color outline = record.decision == ImageCatalog.Side.LEFT ? VIOLET
+                        : record.decision == ImageCatalog.Side.RIGHT ? GREEN : new Color(0xffd6d1ce);
+                Shape tileClip = g.getClip();
+                g.clip(new RoundRectangle2D.Double(x, y, tileWidth, tileHeight, 9, 9));
+                rounded(g, x, y, tileWidth, tileHeight, 9, new Color(0xffe7e3e0));
+                BufferedImage thumbnail = preloader.getThumbnail(record.id);
+                if (thumbnail != null) g.drawImage(thumbnail, x, y, null);
+                g.setClip(tileClip);
+                g.setColor(outline);
+                g.setStroke(new BasicStroke(1.1f));
+                g.draw(new RoundRectangle2D.Double(x + 1, y + 1, tileWidth - 2,
+                        tileHeight - 2, 9, 9));
+            }
+            g.setClip(oldClip);
+            g.setColor(CORAL);
+            g.setStroke(new BasicStroke(2.5f));
+            g.draw(new RoundRectangle2D.Double(centerX - tileWidth / 2.0 - 3, y - 3,
+                    tileWidth + 6, tileHeight + 6, 13, 13));
         }
 
         private void paintInfoCard(Graphics2D g) {
@@ -961,7 +1114,7 @@ final class PiclrWindow extends JFrame {
             int width = 620;
             int height = 42;
             int x = (BASE_WIDTH - width) / 2;
-            int y = 742;
+            int y = 670;
             rounded(g, x, y + 3, width, height, 14, new Color(0x14201a18, true));
             rounded(g, x, y, width, height, 14, SURFACE);
             g.setColor(LINE);
@@ -1008,7 +1161,7 @@ final class PiclrWindow extends JFrame {
                 @Override protected void paintComponent(Graphics raw) {
                     super.paintComponent(raw);
                     Graphics2D g = (Graphics2D) raw.create();
-                    g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                    g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
                     ImageCatalog.drawOriented(g, loaded.image(), loaded.orientation(), 0, 0, width, height);
                     g.dispose();
                 }

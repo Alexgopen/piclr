@@ -23,6 +23,7 @@ public final class SmokeTest {
             testChangedSourceRefused(work.resolve("changed"));
             testSymlinkRejected(work.resolve("links"));
             testExifOrientation(work.resolve("orientation"));
+            testPreloaderLookAhead(work.resolve("look-ahead"));
             System.out.println("PICLR Java checks passed.");
         } finally {
             deleteTree(work);
@@ -195,6 +196,10 @@ public final class SmokeTest {
         check(ImageCatalog.displayWidth(decoded.image(), decoded.orientation()) == 3
                         && ImageCatalog.displayHeight(decoded.image(), decoded.orientation()) == 2,
                 "rotated JPEG dimensions reflect display orientation");
+        check(decoded.preview().getWidth() <= ImageCatalog.PREVIEW_MAX_WIDTH
+                        && decoded.preview().getHeight() <= ImageCatalog.PREVIEW_MAX_HEIGHT
+                        && decoded.preview().getWidth() > decoded.preview().getHeight(),
+                "display preview is bounded and respects EXIF orientation");
 
         Color[][] expected = {
                 {Color.RED, Color.GREEN, Color.BLUE, Color.YELLOW, Color.MAGENTA, Color.CYAN},
@@ -219,6 +224,42 @@ public final class SmokeTest {
                 check(oriented.getRGB(x, y) == expected[orientation - 1][index].getRGB(),
                         "EXIF orientation " + orientation + " maps image pixels correctly");
             }
+        }
+    }
+
+    private static void testPreloaderLookAhead(Path base) throws Exception {
+        Files.createDirectories(base);
+        for (int index = 0; index < 26; index++) {
+            writeImage(base.resolve(String.format(java.util.Locale.ROOT, "photo-%02d.png", index)),
+                    new Color((index * 37) & 0xff, (index * 73) & 0xff, (index * 109) & 0xff));
+        }
+        ImageCatalog.ScanResult scan = ImageCatalog.scan(base, null);
+        try (ImagePreloader preloader = new ImagePreloader((id, error) -> {})) {
+            preloader.update(scan.root(), scan.identity(), scan.images(), 0);
+            ImageCatalog.ImageRecord farPreview = scan.images().get(24);
+            long deadline = System.nanoTime() + 10_000_000_000L;
+            ImagePreloader.Loaded loaded = null;
+            while (loaded == null && System.nanoTime() < deadline) {
+                loaded = preloader.get(farPreview.id);
+                if (loaded == null) Thread.sleep(10);
+            }
+            check(loaded != null, "preloader prepares images up to 24 positions ahead");
+            check(loaded.preview() != null, "preloaded image has a ready-to-draw preview");
+
+            ImageCatalog.ImageRecord stripPreview = scan.images().get(25);
+            deadline = System.nanoTime() + 10_000_000_000L;
+            BufferedImage thumbnail = null;
+            while (thumbnail == null && System.nanoTime() < deadline) {
+                thumbnail = preloader.getThumbnail(stripPreview.id);
+                if (thumbnail == null) Thread.sleep(10);
+            }
+            check(thumbnail != null, "filmstrip thumbnails are preloaded beyond the full-image look-ahead");
+            check(thumbnail.getWidth() == ImageCatalog.THUMBNAIL_WIDTH
+                            && thumbnail.getHeight() == ImageCatalog.THUMBNAIL_HEIGHT,
+                    "filmstrip thumbnails are pre-rendered at their final display size");
+            preloader.update(scan.root(), scan.identity(), scan.images(), 20);
+            check(preloader.getThumbnail(stripPreview.id) == thumbnail,
+                    "a visible filmstrip thumbnail stays cached while the strip shifts");
         }
     }
 
