@@ -473,7 +473,12 @@ final class PiclrWindow extends JFrame {
             SwipeAnimation animation = iterator.next();
             double t = Math.min(1.0, (now - animation.started) / 300_000_000.0);
             animation.progress = t * t * (3 - 2 * t);
-            if (t >= 1) iterator.remove();
+            if (animation.isFullyOutside(animation.progress)) {
+                if (animation.offscreenSince == 0) animation.offscreenSince = now;
+                if (t >= 1 && now - animation.offscreenSince >= 32_000_000) iterator.remove();
+            } else {
+                animation.offscreenSince = 0;
+            }
         }
         swipeBusy = !swipeAnimations.isEmpty();
         if (!swipeBusy) swipeTimer.stop();
@@ -603,11 +608,30 @@ final class PiclrWindow extends JFrame {
         final ImageCatalog.Side side;
         final long started;
         double progress;
+        long offscreenSince;
 
         SwipeAnimation(BufferedImage card, ImageCatalog.Side side, long started) {
             this.card = card;
             this.side = side;
             this.started = started;
+        }
+
+        double travelDistance() {
+            double angle = Math.toRadians(12);
+            double rotatedHalfWidth = (Math.cos(angle) * card.getWidth()
+                    + Math.sin(angle) * card.getHeight()) / 2;
+            return BASE_WIDTH / 2.0 + rotatedHalfWidth + 36;
+        }
+
+        boolean isFullyOutside(double progress) {
+            double angle = Math.toRadians(12) * progress;
+            double rotatedHalfWidth = (Math.abs(Math.cos(angle)) * card.getWidth()
+                    + Math.abs(Math.sin(angle)) * card.getHeight()) / 2;
+            double centerX = BASE_WIDTH / 2.0
+                    + (side == ImageCatalog.Side.LEFT ? -1 : 1) * travelDistance() * progress;
+            return side == ImageCatalog.Side.LEFT
+                    ? centerX + rotatedHalfWidth <= 0
+                    : centerX - rotatedHalfWidth >= BASE_WIDTH;
         }
     }
 
@@ -792,7 +816,7 @@ final class PiclrWindow extends JFrame {
                 double direction = animation.side == ImageCatalog.Side.LEFT ? -1 : 1;
                 double progress = animation.progress;
                 Graphics2D moving = (Graphics2D) g.create();
-                moving.translate(centerX + direction * (cardWidth + 110) * progress, centerY - 15 * progress);
+                moving.translate(centerX + direction * animation.travelDistance() * progress, centerY - 15 * progress);
                 moving.rotate(direction * Math.toRadians(12) * progress);
                 moving.translate(-centerX, -centerY);
                 moving.drawImage(animation.card, (int) cardX, (int) cardY, null);
