@@ -2,84 +2,59 @@
 
 # PICLR
 
-PICLR is a local image sorting tool. Swipe images left or right to stage a choice, optionally tap the heart to mark a favorite, then press **Save** when you are ready. Sorting never changes files until you confirm Save.
+PICLR is a local desktop app for sorting photos into **Left** and **Right**. Choices stay staged until you press **Save**. Nothing is deleted, edited, or re-encoded.
 
-## Linux Mint 22.x: run PICLR
+## Build and launch
 
-PICLR targets Linux and requires Rust 1.92 or newer to build. The release binary uses the system GTK 3 and WebKitGTK 4.1 runtime libraries. Install the build libraries and native directory chooser dependencies:
+PICLR uses only the Java standard library. Build with a JDK 17 or newer; run with a Java 17 or newer runtime. The build does not use Maven, Gradle, Rust, external assets, or network downloads.
+
+On Linux and macOS:
 
 ```bash
-sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev \
-  libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+./build.sh
+java -jar dist/PICLR.jar
 ```
 
-From the project directory, build the release executable for the branch you currently have checked out:
+Or, if `make` is available:
 
 ```bash
 make
-```
-
-To build and immediately open that version, run:
-
-```bash
 make run
+make test
 ```
 
-After `make` completes, double-click `PICLR.desktop` in this directory to run `target/release/piclr` directly. The launcher uses the desktop entry's `%k` location to find its directory, handles both local file paths and `file:` URIs, and passes no arguments. It requires `/usr/bin/python3` (present on Linux Mint 22.x) and does not invoke Cargo. After switching branches, run `make` before double-clicking the launcher so the executable matches the checked-out source. Keep `PICLR.desktop`, `target/release/piclr`, and this project's bundled files together when copying or moving the directory. No project path is embedded in the launcher.
+On Windows, run `build.bat`, then double-click `PICLR.bat`. The JAR is `dist/PICLR.jar`; it can also be launched with `java -jar dist/PICLR.jar`.
 
-On Linux, launch installs the bundled icon and a hidden user-level desktop entry under the XDG data directory. The entry is refreshed to point at the current project location, so copied and relocated projects can match their PICLR window to the taskbar icon. Nemo may ask you to mark a copied `.desktop` launcher as trusted before first launch; this is a file-manager trust prompt, not an installation step.
+For click-to-launch, use `PICLR.desktop` on Linux, `PICLR.command` on macOS, or `PICLR.bat` on Windows. These launchers find the JAR beside themselves, so the whole project folder can be copied or moved. Linux may ask you to trust a copied desktop file before opening it. The Linux desktop launcher uses the system Python 3 only to resolve its own relocated path; the JAR itself needs only Java.
 
-The main screen has three controls: **Source** opens the image-folder picker, **Target** opens a save-location picker where you choose the parent and new folder name, and **Save** reviews and saves your staged choices. The target can be inside the source; PICLR creates it only when you confirm Save.
+The JAR includes the app icon and sets the native window/taskbar icon. On Linux, PICLR also refreshes a hidden user-level desktop registration and icon under the XDG data directory at launch. It makes no system-wide changes. The JAR does not bundle a Java runtime, so the destination computer needs Java 17 or newer installed.
 
-Rust and the Tauri development libraries are needed for the build. Crates must already be cached locally for the offline build. PICLR's build scripts do not download assets, and normal application operation does not contact the internet. The compiled Linux executable is dynamically linked to GTK/WebKit and standard Linux libraries, so another machine needs compatible runtime libraries installed; the app's page and icon assets are embedded in the executable.
+## Using PICLR
 
-The Tauri shell permits navigation only to its bundled local page and the exact loopback host and port for the current launch. Its remote capability grants only the native source directory picker command.
+- **Source** opens a folder picker. PICLR scans it recursively.
+- **Target** lets you choose a parent folder and name the new folder. PICLR creates it only after you confirm Save.
+- Drag a photo left or right, or use the left and right arrow keys, to stage a choice. The app advances automatically.
+- Tap the heart to mark a photo as liked. Liked photos go into `left/liked/` or `right/liked/`.
+- `↑` and `↓` move backward and forward. `Ctrl+Z` undoes; `Ctrl+Shift+Z` redoes.
+- Double-click a photo to inspect it larger.
+- **Save** shows the selected list and operation summary. Confirm there to start the move batch. You can keep reviewing while a batch runs.
 
-## Sorting
+Unclassified photos stay in Source. The new Target contains `left/` and `right/`; source subfolders are preserved beneath each bucket. A Target can be inside Source.
 
-- Swipe left to stage Left; swipe right to stage Right. The image animates out and the next image is shown.
-- Tap the heart at the lower right before swiping to place the image under `left/liked/` or `right/liked/`.
-- `↑`: previous image
-- `↓`: next image
-- `Ctrl+Z`: undo a staged classification
-- `Ctrl+Shift+Z`: redo a staged classification
-- Double-click the image to inspect it at full size.
+## File safety and recovery
 
-Save shows a summary and lets you review the staged image list before confirmation. A batch moves in the background; you can keep sorting while it finishes, then press Save again for another batch in the same target. Closing the app before Save leaves source files unchanged.
+- A new sorting session refuses any Target that already exists. PICLR never merges with an existing folder or overwrites a destination file. Further batches may use only the Target folders created during that same running session.
+- Source and destination paths are checked for symbolic links and overlap. Source files are rechecked against their file identity and SHA-256 content hash before moving. Destination and bucket directories are created exclusively during Save.
+- Unicode names, spaces, and punctuation are preserved. A POSIX filename that Java cannot round-trip safely is refused so recovery never records a different path.
+- Source and Target must be on the same file system, and that file system must support hard links. PICLR creates the destination link exclusively, verifies its identity and SHA-256, then removes the source name. This preserves the original file and metadata without replacing a destination. Unsupported hard links and cross-device moves are refused.
+- Each batch has a durable journal in the user's normal state directory (`$XDG_STATE_HOME/piclr/journals`, `~/Library/Application Support/PICLR/state/journals`, or `%LOCALAPPDATA%\PICLR\state\journals`). If a save is interrupted, PICLR offers to resume after checking the source and destination contents. It does not automatically roll files back.
+- The link and source-removal steps are journaled separately, so recovery can finish safely if the app stops between them. PICLR revalidates paths immediately before each operation. A same-user process racing the final path checks remains a platform limitation. The journal cannot protect against hardware failure, file-system corruption, or malicious external changes.
 
-## Filesystem safety
-
-- The source is scanned recursively. Staged destinations preserve relative subdirectories under `left/` and `right/`. Liked images go under the chosen side's `liked/` subdirectory, preserving their source-relative paths below it.
-- The target must be new for the first batch, and its parent directory must already exist without symlink path components. The target may be inside the source tree, but it cannot be the source or contain the source. PICLR atomically creates the target and both new bucket directories during Save. Existing targets are refused for a new session. Further batches can use only the destination directories recorded as created by that same session.
-- Saving on Linux uses directory-relative operations and `renameat2(RENAME_NOREPLACE)`. Existing files are never overwritten. Preflight compares filesystem device and mount IDs, rejects aliases and unsafe ancestry, and refuses cross-mount moves. When a target inside the source has been created and journaled, PICLR excludes that verified target from later scans.
-- The application records device/inode/size/mtime and a SHA-256 content hash for reviewed images. It rechecks those before saving.
-- Linux image reads use `O_NOATIME`; if the current user cannot open a file with that flag, PICLR refuses to classify it instead of falling back to a read that may update access time. The same-filesystem rename preserves the inode and contents; the filesystem may update its system-managed change time when its location changes.
-- A durable journal is written under `$XDG_STATE_HOME/piclr/journals/`, or `$HOME/.local/state/piclr/journals/`. Each batch records its source, target, planned moves, and progress. If saving stops partway through file moves, PICLR preserves completed destinations and remaining sources, reports the actual state, and offers an explicit recovery action. It does not automatically roll files back. A crash while the first target or bucket directories are being established can leave an empty or partial target before its identity is journaled; no image move begins until those identities are recorded, but that setup-only target may require manual review and a different target path.
-- The journal handles ordinary process interruption and the rename/checkpoint gap. It does not protect against arbitrary hardware failure, filesystem corruption, or an external process modifying the source or target during a save.
-- Undo and redo work only on staged classifications. There is no delete, trash, keep, rename, metadata edit, or undo after saving.
-
-## Supported images and limits
-
-PICLR serves indexed JPEG, PNG, GIF, WebP, and BMP files only. SVG, HTML, and other active-content formats are excluded. Images larger than 32 MiB are not loaded. Browser decoding uses two background workers, prioritizes the current image, preloads eight upcoming images by default, keeps up to two previous images, and maintains an estimated 256 MiB cache budget. Double-click an image to inspect the original at its decoded pixel dimensions in a scrollable view.
-
-The decoded-memory estimate is checked after the browser decoder reports dimensions. The browser may allocate memory while decoding before that check. A dedicated bounded raster decoder is not currently bundled, so unusually crafted images remain a resource-exhaustion limitation.
-
-The optional Tauri dependency graph includes `reqwest` transitively. PICLR does not call it; application networking is limited to its authenticated loopback UI. No network-based dependency vulnerability audit was run.
-
-Saving is enabled only on Linux, where the implementation uses atomic no-overwrite rename. Other platforms may build the interface, but safe relocation is intentionally unavailable there. Filesystem directory handles and a final identity recheck narrow path races; another process with the same user permissions could still race a source filename between that check and the kernel rename. Do not save while another process is modifying the selected source tree.
-
-Linux preflight reads mount IDs from `/proc/self/fdinfo`; if procfs mount IDs are unavailable, Save refuses to proceed.
+PICLR supports JPEG, PNG, GIF, and BMP using the Java runtime's raster decoders. WebP and active formats such as SVG and HTML are not supported. Compressed files above 32 MiB and decoded images above 96 MiB are refused. The app uses two background workers, preloads up to eight upcoming photos, keeps two previous photos, and limits its decoded-image cache to about 256 MiB.
 
 ## Checks
 
-Run the regression suite with locally cached dependencies:
-
-```bash
-cargo test --offline --locked
-node --check assets/app.js
-```
-
-The Rust tests use isolated temporary directories and synthetic files. They cover staging, review during background batches, recursive discovery, symlink and ancestry checks, target isolation and races, content and metadata preservation, hard links, partial failure, non-UTF-8 names, recovery across the move/journal update gap, and HTTP session/Origin checks.
+`make test` compiles and runs regression checks using synthetic images in temporary folders. They cover recursive discovery, symlink rejection, staged non-mutation, moves inside Source, file hashes, unclassified files, existing Target refusal, concurrent Target creation, changed source files, and recovery across the move/journal checkpoint gap.
 
 ## License
 

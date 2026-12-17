@@ -1,9 +1,5 @@
-# Rust build artifacts
-/target
-
-# Tauri
-gen/
-
-# Tools
+/build/
+/dist/
+*.class
 .codex
 .opencode
