@@ -179,7 +179,11 @@ final class FolderPickerDialog extends JDialog {
         folderList.setCellRenderer((list, value, index, selected, focused) -> new FolderRow(value, selected));
         folderList.setFixedCellHeight(44);
         folderList.setFocusable(true);
-        folderList.addListSelectionListener(event -> updateButtons());
+        folderList.addListSelectionListener(event -> {
+            if (event.getValueIsAdjusting()) return;
+            updateButtons();
+            updateSelectionStatus();
+        });
         folderList.addMouseListener(new MouseAdapter() {
             @Override public void mouseClicked(MouseEvent event) {
                 if (event.getClickCount() == 2) openSelected();
@@ -341,7 +345,8 @@ final class FolderPickerDialog extends JDialog {
                 try {
                     for (Path folder : get()) folders.addElement(folder);
                     statusLabel.setForeground(MUTED);
-                    statusLabel.setText(folders.isEmpty() ? "No folders here." : "Double-click a folder to open it.");
+                    statusLabel.setText(folders.isEmpty() ? "No folders here."
+                            : "Click a folder to select it. Double-click or Open selected to browse.");
                 } catch (InterruptedException error) {
                     Thread.currentThread().interrupt();
                     statusLabel.setForeground(CORAL);
@@ -351,6 +356,7 @@ final class FolderPickerDialog extends JDialog {
                     statusLabel.setText("This location can't be opened. Choose another folder.");
                 }
                 updateButtons();
+                updateSelectionStatus();
             }
         };
         listingWorker.execute();
@@ -368,7 +374,29 @@ final class FolderPickerDialog extends JDialog {
         homeButton.setEnabled(!loading);
         computerButton.setEnabled(!loading);
         openButton.setEnabled(!loading && folderList.getSelectedValue() != null);
-        chooseButton.setEnabled(!loading && currentPath != null);
+        Path selected = folderList.getSelectedValue();
+        chooseButton.setEnabled(!loading && (currentPath != null || selected != null));
+        chooseButton.setText(selected == null
+                ? (mode == Mode.SOURCE ? "Choose this folder" : "Use this location")
+                : (mode == Mode.SOURCE ? "Choose selected folder" : "Use selected folder"));
+    }
+
+    private void updateSelectionStatus() {
+        if (loading) return;
+        Path selected = folderList.getSelectedValue();
+        if (selected != null) {
+            statusLabel.setForeground(MUTED);
+            statusLabel.setText((mode == Mode.SOURCE ? "Selected source: " : "Save inside: ")
+                    + compactPath(selected));
+            statusLabel.setToolTipText(selected.toString());
+        } else {
+            statusLabel.setToolTipText(null);
+            statusLabel.setForeground(MUTED);
+            statusLabel.setText(currentPath == null
+                    ? "Select a drive or location."
+                    : folders.isEmpty() ? "No folders here."
+                    : "Click a folder to select it. Double-click or Open selected to browse.");
+        }
     }
 
     private void openSelected() {
@@ -377,9 +405,23 @@ final class FolderPickerDialog extends JDialog {
     }
 
     private void accept() {
-        if (currentPath == null || loading) return;
+        if (loading) return;
+        Path desired = folderList.getSelectedValue() == null ? currentPath : folderList.getSelectedValue();
+        if (desired == null) return;
+        try {
+            BasicFileAttributes attributes = Files.readAttributes(desired, BasicFileAttributes.class,
+                    LinkOption.NOFOLLOW_LINKS);
+            if (attributes.isSymbolicLink() || !attributes.isDirectory()) {
+                throw new IOException("That folder is no longer available. Choose another folder.");
+            }
+            desired = desired.toRealPath();
+        } catch (IOException error) {
+            statusLabel.setForeground(CORAL);
+            statusLabel.setText(error.getMessage());
+            return;
+        }
         if (mode == Mode.SOURCE) {
-            selectedSource = currentPath;
+            selectedSource = desired;
             dispose();
             return;
         }
@@ -391,15 +433,15 @@ final class FolderPickerDialog extends JDialog {
                     || namePath.getNameCount() != 1 || !namePath.getFileName().toString().equals(name)) {
                 throw new InvalidPathException(name, "Enter a folder name without path separators.");
             }
-            Path newFolder = currentPath.resolve(name).normalize();
-            if (!newFolder.startsWith(currentPath)) throw new InvalidPathException(name, "Folder name is outside this location.");
+            Path newFolder = desired.resolve(name).normalize();
+            if (!newFolder.startsWith(desired)) throw new InvalidPathException(name, "Folder name is outside this location.");
             if (Files.exists(newFolder, LinkOption.NOFOLLOW_LINKS)) {
                 statusLabel.setForeground(CORAL);
                 statusLabel.setText("That folder already exists. Choose a different name.");
                 folderNameField.requestFocusInWindow();
                 return;
             }
-            selectedTarget = new TargetChoice(currentPath, name);
+            selectedTarget = new TargetChoice(desired, name);
             dispose();
         } catch (InvalidPathException error) {
             statusLabel.setForeground(CORAL);
@@ -431,6 +473,11 @@ final class FolderPickerDialog extends JDialog {
     private static String displayName(Path path) {
         Path name = path.getFileName();
         return name == null ? path.toString() : name.toString();
+    }
+
+    private static String compactPath(Path path) {
+        String value = path.toString();
+        return value.length() <= 72 ? value : "…" + value.substring(value.length() - 71);
     }
 
     @SuppressWarnings("serial")

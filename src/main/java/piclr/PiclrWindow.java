@@ -73,7 +73,7 @@ final class PiclrWindow extends JFrame {
     private int cursor;
     private int appliedLeft;
     private int appliedRight;
-    private String status = "";
+    private String status = "Choose a Source folder above. Your photos stay untouched until you Save.";
     private String applyError;
     private String recoveryId;
     private boolean scanning;
@@ -493,7 +493,7 @@ final class PiclrWindow extends JFrame {
         }
         int next = nextReviewable(index + 1);
         if (next >= 0) cursor = next;
-        showStatus(side == ImageCatalog.Side.LEFT ? "Saved for Left." : "Saved for Right.");
+        showStatus(side == ImageCatalog.Side.LEFT ? "Staged for Left." : "Staged for Right.");
         refreshPreloader();
     }
 
@@ -677,7 +677,7 @@ final class PiclrWindow extends JFrame {
             paintProgress(g);
             paintCard(g);
             paintFooter(g);
-            paintToast(g);
+            paintInfoCard(g);
             g.dispose();
         }
 
@@ -727,6 +727,7 @@ final class PiclrWindow extends JFrame {
         }
 
         private void paintProgress(Graphics2D g) {
+            if (source == null || images.isEmpty()) return;
             g.setFont(new Font("Dialog", Font.BOLD, 13));
             g.setColor(new Color(0x69636d));
             ImageCatalog.ImageRecord image = current();
@@ -786,7 +787,7 @@ final class PiclrWindow extends JFrame {
             } else if (source == null || images.isEmpty()) {
                 paintEmpty(content, cardX, cardY, cardWidth, cardHeight,
                         source == null ? "Ready when you are" : "No supported photos found.",
-                        source == null ? "Choose a Source folder above to start sorting." : "Choose a folder with JPEG, PNG, GIF, or BMP photos.", false);
+                        source == null ? "Your next photo will appear here." : "Choose a folder with JPEG, PNG, GIF, or BMP photos.", false);
                 heartButton = null;
             } else {
                 paintLoading(content, cardX, cardY, cardWidth, cardHeight);
@@ -865,22 +866,46 @@ final class PiclrWindow extends JFrame {
         }
 
         private void paintFooter(Graphics2D g) {
+            if (source == null || images.isEmpty()) return;
             g.setColor(new Color(0x8d8790));
             g.setFont(new Font("Dialog", Font.PLAIN, 11));
             drawCentered(g, "Drag left or right to sort     ·     Tap the heart to save a favorite     ·     Double-click to enlarge",
                     150, BASE_HEIGHT - 29, BASE_WIDTH - 300, 20);
         }
 
-        private void paintToast(Graphics2D g) {
+        private void paintInfoCard(Graphics2D g) {
             if (status == null || status.isBlank()) return;
-            String shown = shortText(status, 110);
-            int width = Math.min(690, Math.max(220, g.getFontMetrics(new Font("Dialog", Font.PLAIN, 12)).stringWidth(shown) + 44));
+            int width = 620;
+            int height = 42;
             int x = (BASE_WIDTH - width) / 2;
-            int y = BASE_HEIGHT - 74;
-            rounded(g, x, y, width, 34, 15, new Color(0xf2ffffff, true));
-            g.setColor(new Color(0x1c1a20));
+            int y = 742;
+            rounded(g, x, y + 3, width, height, 14, new Color(0x14201a18, true));
+            rounded(g, x, y, width, height, 14, SURFACE);
+            g.setColor(LINE);
+            g.setStroke(new BasicStroke(1));
+            g.draw(new RoundRectangle2D.Double(x + .5, y + .5, width - 1, height - 1, 14, 14));
+            rounded(g, x + 10, y + 7, 28, 28, 9, new Color(0xf0f0ff));
+            g.setColor(VIOLET);
+            g.setStroke(new BasicStroke(1.5f));
+            g.drawOval(x + 17, y + 14, 14, 14);
+            g.setFont(new Font("Dialog", Font.BOLD, 10));
+            drawCentered(g, "i", x + 17, y + 13, 14, 16);
+
             g.setFont(new Font("Dialog", Font.PLAIN, 12));
-            drawCentered(g, shown, x + 10, y, width - 20, 34);
+            g.setColor(INK);
+            String shown = fitText(status, g.getFontMetrics(), width - 62);
+            FontMetrics metrics = g.getFontMetrics();
+            float baseline = (float) (y + (height - metrics.getHeight()) / 2.0 + metrics.getAscent());
+            g.drawString(shown, x + 50, baseline);
+        }
+
+        private String fitText(String text, FontMetrics metrics, int width) {
+            if (metrics.stringWidth(text) <= width) return text;
+            String shortened = text;
+            while (!shortened.isEmpty() && metrics.stringWidth(shortened + "…") > width) {
+                shortened = shortened.substring(0, shortened.length() - 1);
+            }
+            return shortened.stripTrailing() + "…";
         }
 
         private void paintBrandMark(Graphics2D g, double x, double y, double size) {
